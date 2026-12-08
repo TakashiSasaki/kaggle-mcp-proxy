@@ -20,6 +20,7 @@ var version = "dev"
 var client = &http.Client{Timeout: 45 * time.Second}
 var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?:/[0-9]+)?$`)
 var additions = []map[string]any{
+	{"name": "local_kernel_logs", "description": "Read available live notebook logs for up to 10 seconds via Kaggle CLI. Empty output does not prove no progress; version suffixes are not supported.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook"}}, "required": []string{"kernel"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true}},
 	{"name": "local_kernel_status", "description": "Get the current notebook run status via Kaggle CLI. QUEUED does not mean execution succeeded.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook or owner/notebook/version"}}, "required": []string{"kernel"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true}},
 	{"name": "local_kernel_delete", "description": "Delete the specified Kaggle notebook or version. This is a destructive operation.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook or owner/notebook/version"}}, "required": []string{"kernel"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true}},
 }
@@ -48,6 +49,25 @@ func runLocal(w http.ResponseWriter, m message) {
 		reply(w, m.ID, "Invalid kernel reference; expected owner/notebook[/version]", true)
 		return
 	}
+	if m.Params.Name == "local_kernel_logs" {
+		if strings.Count(a.Kernel, "/") != 1 {
+			reply(w, m.ID, "Version-specific logs are not supported", true)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("HOME"), ".local/bin/kaggle"), "kernels", "logs", "-f", a.Kernel)
+		var out limitedBuffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		err := cmd.Run()
+		if err != nil && ctx.Err() == nil {
+			reply(w, m.ID, fmt.Sprintf("CLI failed: %v\n%s", err, out.String()), true)
+			return
+		}
+		reply(w, m.ID, fmt.Sprintf("Live log snapshot (up to 10 seconds; may be incomplete):\n%s", out.String()), false)
+		return
+	}
 	args := []string{"kernels", "status", a.Kernel}
 	if m.Params.Name == "local_kernel_delete" {
 		args = []string{"kernels", "delete", a.Kernel, "--yes"}
@@ -65,6 +85,20 @@ func runLocal(w http.ResponseWriter, m message) {
 	}
 	reply(w, m.ID, string(out), false)
 }
+
+type limitedBuffer struct{ bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := 16384 - b.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			p = p[:remaining]
+		}
+		_, _ = b.Buffer.Write(p)
+	}
+	return n, nil
+}
 func handler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		http.Error(w, "POST required", 405)
@@ -80,7 +114,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", 400)
 		return
 	}
-	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete") {
+	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete" || m.Params.Name == "local_kernel_logs") {
 		runLocal(w, m)
 		return
 	}
