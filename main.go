@@ -40,6 +40,9 @@ const (
 var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?:/[0-9]+)?$`)
 
 var additions = []map[string]any{
+	{"name": "local_session_register", "description": "Register an already known Kaggle session ID and matching creation operation for recovery; does not create or change the remote session.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"session_id": map[string]any{"type": "string"}, "operation": map[string]any{"type": "string"}, "notebook": map[string]any{"type": "string"}}, "required": []string{"session_id", "operation"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": false, "idempotentHint": true, "openWorldHint": false}},
+	{"name": "local_sessions_list", "description": "List locally persisted session creation records. State is an observation, not current Kaggle state; unknown outcomes must not be blindly retried.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}},
+	{"name": "local_session_recover", "description": "Query Kaggle for a persisted session creation operation. Set include_connection only when credentials in the Jupyter connection response are needed. Does not restart, create or cancel a session.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"record_id": map[string]any{"type": "string"}, "include_connection": map[string]any{"type": "boolean"}}, "required": []string{"record_id"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true}},
 	{
 		"name":        "local_kernel_metadata",
 		"description": "Read saved Kaggle notebook metadata through the official CLI, including attached data sources. The returned CLI metadata may omit an attached kernel's version; source hash or actual mounted input must be verified independently. Does not expose or stop session IDs.",
@@ -140,11 +143,14 @@ type proxyServer struct {
 	defaultLogTimeout time.Duration
 	cliTimeout        time.Duration
 	defaultMaxBytes   int
+	statePath         string
+	operationURL      string
 }
 
 func newDefaultServer() *proxyServer {
 	return &proxyServer{
 		upstreamURL:       defaultUpstreamURL,
+		operationURL:      "https://api.kaggle.com/v1/common.OperationsService/GetOperation",
 		httpClient:        &http.Client{Timeout: defaultHTTPTimeout},
 		defaultLogTimeout: defaultLogSeconds * time.Second,
 		cliTimeout:        defaultCLITimeout,
@@ -504,6 +510,12 @@ func (s *proxyServer) runCommandBounded(ctx context.Context, maxBytes int, args 
 
 func (s *proxyServer) runLocal(w http.ResponseWriter, m message) {
 	switch m.Params.Name {
+	case "local_sessions_list":
+		s.listSessions(w, m)
+	case "local_session_recover":
+		s.recoverSession(w, m)
+	case "local_session_register":
+		s.registerSession(w, m)
 	case "local_kernel_logs":
 		s.runLocalLogs(w, m)
 	case "local_kernel_status":
@@ -925,7 +937,7 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete" || m.Params.Name == "local_kernel_logs" || m.Params.Name == "local_kernel_metadata") {
+	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete" || m.Params.Name == "local_kernel_logs" || m.Params.Name == "local_kernel_metadata" || m.Params.Name == "local_sessions_list" || m.Params.Name == "local_session_recover" || m.Params.Name == "local_session_register") {
 		s.runLocal(w, m)
 		return
 	}
@@ -937,6 +949,14 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			"uncertainty": "Local Kaggle access token could not be read; upstream MCP was not contacted.",
 		})
 		return
+	}
+	var recordID string
+	if m.Method == "tools/call" && m.Params.Name == "create_notebook_session" {
+		recordID, err = s.beginSession(m)
+		if err != nil {
+			writeJSONRPCError(w, http.StatusServiceUnavailable, m.ID, -32001, "cannot persist session intent", map[string]any{"source": "local_proxy", "uncertainty": "Kaggle was not contacted; session was not created."})
+			return
+		}
 	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.upstreamURL, bytes.NewReader(b))
 	if err != nil {
@@ -995,6 +1015,43 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			"uncertainty":          "Upstream returned a non-2xx non-JSON-RPC HTTP response; verify job/session state before retrying non-idempotent operations.",
 		})
 		return
+	}
+	if recordID != "" {
+		if err := s.finishSession(recordID, data, resp.Header.Get("Content-Type")); err != nil {
+			log.Printf("session record update failed for %s", recordID)
+			details := map[string]any{"record_id": recordID, "uncertainty": "Do not retry creation without checking Kaggle. Original operation response was not durably recorded."}
+			if obj := contentObject(data, resp.Header.Get("Content-Type")); obj != nil {
+				if op, ok := obj["name"].(string); ok && operationName.MatchString(op) {
+					details["operation"] = op
+				}
+				if meta, ok := obj["metadata"].(map[string]any); ok {
+					if id := stringID(meta["kernelSessionId"]); sessionNumber.MatchString(id) {
+						details["session_id"] = id
+					}
+				}
+			}
+			writeJSONRPCError(w, http.StatusBadGateway, m.ID, -32002, "session may have been created but could not be recorded", details)
+			return
+		}
+	}
+	if m.Method == "tools/call" && m.Params.Name == "cancel_notebook_session" {
+		if obj := contentObject(data, resp.Header.Get("Content-Type")); obj != nil && obj["error"] == nil {
+			if err := s.noteCancellation(m); err != nil {
+				log.Printf("session cancellation observation could not be persisted")
+			}
+		}
+	}
+	if m.Method == "tools/call" && m.Params.Name == "save_notebook" {
+		if changed, ok := markRejectedModels(data, resp.Header.Get("Content-Type")); ok {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(changed)
+			return
+		}
+		if changed, ok := s.verifySavedModels(m, data, resp.Header.Get("Content-Type")); ok {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(changed)
+			return
+		}
 	}
 	if m.Method == "tools/list" {
 		raw, ok := extractJSONRPCPayload(resp.Header.Get("Content-Type"), data)

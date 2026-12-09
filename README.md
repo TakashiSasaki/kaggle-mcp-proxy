@@ -20,7 +20,7 @@ Local-only HTTP MCP relay at `http://127.0.0.1:8791/mcp`, forwarding official Ka
 
 ## Upstream proxy behavior
 
-- Preserves valid upstream negative or empty MCP results (such as `get_notebook_session_status` returning `{}` for queued jobs or `save_notebook` returning an application-level error object with `isError: false`).
+- Preserves valid upstream negative or empty MCP results (such as `get_notebook_session_status` returning `{}` for queued jobs or `save_notebook` returning an application-level error object), except that detected rejected or unverified requested model inputs are surfaced as errors with uncertainty about the saved version.
 - Handles SSE (`text/event-stream`) and JSON responses on `tools/list`, and converts upstream transport failures, timeouts (`504`), or non-JSON-RPC HTTP errors into structured JSON-RPC errors with `source` and `uncertainty` without disclosing tokens.
 
 ## Device verification example
@@ -41,3 +41,17 @@ python3 -m unittest discover -s examples
 ```
 
 For a build, set `-ldflags "-X main.version=..."`. Configure `KAGGLE_PROXY_ADDR` only for `127.0.0.1`. The process needs the Kaggle CLI at `~/.local/bin/kaggle`.
+
+## Persistent interactive session records
+
+`create_notebook_session` records an intent before contacting Kaggle and then persists the returned operation name and session ID under `${XDG_STATE_HOME:-~/.local/state}/kaggle-mcp-proxy/sessions.json`. The directory is created with mode 0700 and files with mode 0600; writes use a locked, synced atomic replacement. The file contains identifiers, notebook reference, timestamps and local observation state, never bearer tokens or Jupyter URLs. Keep this state directory across process restarts and back it up according to your normal policy.
+
+- `local_sessions_list` lists persisted observations. `submitted` is not proof that resources are allocated. `outcome_unknown` means creation may or may not have happened: check Kaggle before retrying. `cancellation_requested` is an observation, not independent confirmation of termination.
+- `local_session_recover` looks up a recorded operation in Kaggle. It does not create, retry or cancel a session. `include_connection` defaults to false; explicitly setting it to true returns the live operation's connection response, which can contain Jupyter credentials. Treat that response as a secret. Credentials are not stored in the ledger.
+- `local_session_register` idempotently records a previously known matching numeric session ID and `operations/create-kernel-session/<id>` operation. Registration is local and does not verify or mutate the remote session. Use recovery to check it.
+
+If the process fails after Kaggle accepts a creation but before the response is saved, only the intent may remain. An operation ID cannot be reconstructed from that intent: inspect Kaggle state and register a verified ID rather than resubmitting blindly. A corrupt or unwritable ledger fails closed before creation; if recording a returned operation fails, the error includes safe identifiers where available and warns against retry. Concurrent writers use an advisory file lock; do not run independent copies against different state directories for the same session workflow.
+
+## Saved model input verification
+
+For `save_notebook`, explicit nonempty `invalidModelSources` / `invalid_model_sources` responses are surfaced as MCP errors with original details. When model sources were requested but no explicit rejection was returned, the proxy reads current notebook metadata with the Kaggle CLI and compares the requested model sources. Missing sources or failed verification are reported as MCP errors; **the save may already have created or started a version**, so inspect state and inputs before any retry. This check reads current metadata, not an atomic snapshot of the returned version; a concurrent save can change it. A match shows the current source list contains the requested references, not that the model actually mounted or that a version's bytes are correct. Verify the running filesystem and hash separately. No automatic resubmission occurs.
