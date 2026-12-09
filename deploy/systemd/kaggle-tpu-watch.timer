@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the existing Kaggle TPU job every ten minutes
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

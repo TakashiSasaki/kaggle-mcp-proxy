@@ -80,3 +80,36 @@ If the process fails after Kaggle accepts a creation but before the response is 
 ## Saved model input verification
 
 For `save_notebook`, explicit nonempty `invalidModelSources` / `invalid_model_sources` responses are surfaced as MCP errors with original details. When model sources were requested but no explicit rejection was returned, the proxy reads current notebook metadata with the Kaggle CLI and compares the requested model sources. Missing sources or failed verification are reported as MCP errors; **the save may already have created or started a version**, so inspect state and inputs before any retry. This check reads current metadata, not an atomic snapshot of the returned version; a concurrent save can change it. A match shows the current source list contains the requested references, not that the model actually mounted or that a version's bytes are correct. Verify the running filesystem and hash separately. No automatic resubmission occurs.
+
+## Telegram notification helper
+
+`scripts/telegram_send_message.py` sends a plain-text message through the
+Telegram Bot API without an LLM or the MCP server. It uses Python 3's standard
+library and reads `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` from
+`~/.config/telegram/oci_arm_codex.env` (or the path in `TELEGRAM_ENV_FILE`).
+Keep this credential file outside the repository and restrict it to mode 600.
+
+```sh
+python3 scripts/telegram_send_message.py 'Kaggle notification test'
+```
+
+The helper can also read text from stdin or `--file`. A network timeout or
+server error leaves delivery unknown; the helper does not automatically retry
+because Telegram may already have delivered the message. This helper does not
+itself monitor Kaggle jobs or schedule notifications.
+
+## Existing TPU job notifications
+
+`scripts/watch_kaggle_kernel.py` checks an existing notebook with `kaggle
+kernels status`. The supplied user systemd units in `deploy/systemd` monitor
+`takashi316/gemma4-tpu-staged-20261209-1205` every ten minutes. They neither
+submit nor cancel jobs. The watcher sends one notification when it observes
+`RUNNING` and one for a terminal scheduler status; a job that begins and ends
+between checks will only produce the terminal notification. Scheduler completion
+does not prove application success. State is stored under
+`~/.local/state/kaggle-tpu-watch/`, separately from the repository.
+
+The watcher persists each attempt before sending to prevent duplicate messages
+after a crash or ambiguous network response. Consequently, a failed or
+interrupted send is not retried automatically; inspect the state and user
+journal if delivery is missing. A terminal result stops further API checks.
