@@ -1,11 +1,35 @@
 # Kaggle MCP proxy
 
-`local_kernel_metadata` reads saved notebook metadata via the Kaggle CLI and returns attached input sources and accelerator settings. The CLI may omit the input notebook version; verify the mounted artifact hash before use. This read uses and removes a temporary directory, does not start a notebook, and does not expose a session ID or cancel a queued job.
+This service gives an MCP client one endpoint for the official Kaggle MCP tools and additional local operations. Kaggle provides the upstream MCP server; the proxy forwards its tools, adds CLI-based notebook operations and maintains a local ledger for interactive session recovery.
 
-Local-only HTTP MCP relay at `http://127.0.0.1:8791/mcp`, forwarding official Kaggle MCP (`https://www.kaggle.com/mcp`) and adding `local_kernel_status`, `local_kernel_logs`, and `local_kernel_delete` using the installed Kaggle CLI (`~/.local/bin/kaggle`). `GET /health` is process liveness only. The relay reads `~/.kaggle/access_token`; it must be protected as an account credential. Any local user able to connect can invoke write tools. Never expose this unauthenticated endpoint publicly.
+## Architecture
+
+```text
+MCP client (optionally through a secure tunnel)
+    |
+    v
+Kaggle MCP proxy: http://127.0.0.1:8791/mcp
+    |-- official tools ----------> https://www.kaggle.com/mcp
+    |-- local notebook tools ---> Kaggle CLI ---> Kaggle API
+    |-- session recovery -------> Kaggle Operations API
+    `-- session observations --> local state directory
+```
+
+`tools/list` combines the upstream catalog with the proxy's `local_*` tools. For example, `get_accelerator_quota` is forwarded to the official MCP server; `local_kernel_status` runs the CLI; and `local_session_recover` uses a recorded operation name to query Kaggle directly. Session creation and cancellation remain upstream operations; the proxy records local observations around them. Its model-source verification also uses the CLI after applicable `save_notebook` calls.
+
+The proxy does not create accelerator capacity or infer actual hardware from a requested machine shape. An operation, CLI status, saved metadata, and a verified calculation describe different stages; consult the relevant tool result and uncertainty fields.
+
+## Access and dependencies
+
+The default endpoint is loopback-only. `GET /health` reports process liveness, not Kaggle or tunnel readiness. The proxy reads the Kaggle bearer token from `~/.kaggle/access_token`, invokes the installed CLI at `~/.local/bin/kaggle`, and keeps session observations under `${XDG_STATE_HOME:-~/.local/state}/kaggle-mcp-proxy/`. The token and session state must be protected; see the session section below.
+
+The endpoint has no local authentication: any local user able to connect can invoke write tools. Never expose it publicly. If a secure MCP tunnel is used, it is a separate client-facing transport and does not replace the local service or its Kaggle credentials.
 
 ## Local tools and semantics
 
+The three session tools, `local_sessions_list`, `local_session_recover` and `local_session_register`, are described under [persistent interactive session records](#persistent-interactive-session-records).
+
+- **`local_kernel_metadata`**: Reads saved notebook metadata through `kaggle kernels pull`, including accelerator settings and attached input sources. The CLI may omit an attached notebook's version; verify mounted artifact hashes independently. The tool uses a temporary directory, does not start a notebook, and does not expose or cancel session IDs.
 - **`local_kernel_status`**: Runs `kaggle kernels status <owner/notebook[/version]>` and returns machine-readable JSON (`content[0].text` and `structuredContent`) with `scheduler_status` (`QUEUED`, `NEW_SCRIPT`, `RUNNING`, `COMPLETE`, `ERROR`, `CANCEL_REQUESTED`, `CANCEL_ACKNOWLEDGED`, `UNKNOWN`), `terminal`, `application_status`, `application_verified`, `failure_message`, `source`, and `uncertainty`.
   - Scheduler `COMPLETE` only indicates the worker process exited; `application_status` remains `"unknown"` and `application_verified` remains `false` until notebook outputs and logs are verified separately.
   - Observed negative or unknown scheduler states (`ERROR`, `CANCEL_ACKNOWLEDGED`, `UNKNOWN`) are returned with `isError: false`. Only CLI invocation failures or timeouts return `isError: true` with `error_kind`, `source`, and `uncertainty`.
@@ -22,6 +46,7 @@ Local-only HTTP MCP relay at `http://127.0.0.1:8791/mcp`, forwarding official Ka
 
 - Preserves valid upstream negative or empty MCP results (such as `get_notebook_session_status` returning `{}` for queued jobs or `save_notebook` returning an application-level error object), except that detected rejected or unverified requested model inputs are surfaced as errors with uncertainty about the saved version.
 - Handles SSE (`text/event-stream`) and JSON responses on `tools/list`, and converts upstream transport failures, timeouts (`504`), or non-JSON-RPC HTTP errors into structured JSON-RPC errors with `source` and `uncertainty` without disclosing tokens.
+- Sets the upstream `Mcp-Name` header from the JSON-RPC tool name on `tools/call`, including when the downstream client supplies routing metadata.
 
 ## Device verification example
 

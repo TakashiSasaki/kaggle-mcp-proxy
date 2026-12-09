@@ -974,6 +974,10 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			req.Header.Set(name, value)
 		}
 	}
+	if m.Method == "tools/call" && m.Params.Name != "" {
+		// Match the actual forwarded JSON-RPC tool name.
+		req.Header.Set("Mcp-Name", m.Params.Name)
+	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		status := http.StatusBadGateway

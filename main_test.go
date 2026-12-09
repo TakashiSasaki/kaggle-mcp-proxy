@@ -525,6 +525,10 @@ func TestUpstreamProxyBehaviorComprehensive(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, ": ping\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\ndata: \"result\":{\"tools\":[{\"name\":\"get_notebook_session_status\"}]}}\n\n")
 		case "tools/call":
+			if r.Header.Get("Mcp-Name") != req.Params.Name {
+				http.Error(w, "incorrect Mcp-Name", http.StatusBadRequest)
+				return
+			}
 			switch req.Params.Name {
 			case "get_notebook_session_status":
 				w.Header().Set("Content-Type", "application/json")
@@ -581,6 +585,14 @@ func TestUpstreamProxyBehaviorComprehensive(t *testing.T) {
 	wEmptyStatus, envEmpty := callMCP(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_notebook_session_status","arguments":{"request":{}}}}`)
 	if wEmptyStatus.Code != http.StatusOK || envEmpty.Error != nil || envEmpty.Result == nil || envEmpty.Result.IsError || envEmpty.Result.Content[0].Text != "{}" {
 		t.Fatalf("valid `{}` upstream result corrupted: status=%d body=%s", wEmptyStatus.Code, wEmptyStatus.Body.String())
+	}
+	// The upstream header must follow the JSON-RPC name, not a caller-supplied mismatch.
+	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_notebook_session_status","arguments":{"request":{}}}}`))
+	request.Header.Set("Mcp-Name", "wrong_tool")
+	response := httptest.NewRecorder()
+	s.handler(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("incorrect forwarded tool name: status=%d body=%s", response.Code, response.Body.String())
 	}
 
 	// 3. Valid negative domain result from save_notebook is preserved without turning into proxy error
