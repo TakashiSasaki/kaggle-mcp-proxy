@@ -1,5 +1,7 @@
 # Kaggle MCP proxy
 
+`local_kernel_metadata` reads saved notebook metadata via the Kaggle CLI and returns attached input sources and accelerator settings. The CLI may omit the input notebook version; verify the mounted artifact hash before use. This read uses and removes a temporary directory, does not start a notebook, and does not expose a session ID or cancel a queued job.
+
 Local-only HTTP MCP relay at `http://127.0.0.1:8791/mcp`, forwarding official Kaggle MCP (`https://www.kaggle.com/mcp`) and adding `local_kernel_status`, `local_kernel_logs`, and `local_kernel_delete` using the installed Kaggle CLI (`~/.local/bin/kaggle`). `GET /health` is process liveness only. The relay reads `~/.kaggle/access_token`; it must be protected as an account credential. Any local user able to connect can invoke write tools. Never expose this unauthenticated endpoint publicly.
 
 ## Local tools and semantics

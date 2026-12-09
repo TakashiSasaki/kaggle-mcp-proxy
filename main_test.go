@@ -87,6 +87,40 @@ func TestReferenceValidation(t *testing.T) {
 	}
 }
 
+func TestKernelMetadataReportsSourcesAndCleansScratch(t *testing.T) {
+	s := setupFakeKaggle(t, "#!/bin/sh\nprintf '%s' \"$5\" > \"$HOME/scratch-path\"\nprintf '%s' '{\"kernel_sources\":[\"owner/artifact\"],\"machine_shape\":\"NvidiaTeslaT4\",\"private_unrelated\":\"secret\"}' > \"$5/kernel-metadata.json\"\n")
+	_, env := callMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"local_kernel_metadata","arguments":{"kernel":"owner/model/1"}}}`)
+	if env.Result == nil || env.Result.IsError {
+		t.Fatalf("metadata call failed: %+v", env)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(env.Result.StructuredContent, &data); err != nil {
+		t.Fatal(err)
+	}
+	sources, ok := data["kernel_sources"].([]any)
+	if !ok || len(sources) != 1 || sources[0] != "owner/artifact" || data["machine_shape"] != "NvidiaTeslaT4" {
+		t.Fatalf("unexpected metadata: %#v", data)
+	}
+	if _, ok := data["private_unrelated"]; ok {
+		t.Fatal("unexpected metadata field exposed")
+	}
+	path, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "scratch-path"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(string(path)); !os.IsNotExist(err) {
+		t.Fatalf("scratch directory not removed: %v", err)
+	}
+}
+
+func TestKernelMetadataMissingIsError(t *testing.T) {
+	s := setupFakeKaggle(t, "#!/bin/sh\nexit 0\n")
+	_, env := callMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"local_kernel_metadata","arguments":{"kernel":"owner/model"}}}`)
+	if env.Result == nil || !env.Result.IsError {
+		t.Fatalf("missing metadata should fail: %+v", env)
+	}
+}
+
 func TestLiveLogs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

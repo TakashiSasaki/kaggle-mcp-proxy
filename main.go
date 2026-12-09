@@ -41,6 +41,12 @@ var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?:/[0-9]+)?$`
 
 var additions = []map[string]any{
 	{
+		"name":        "local_kernel_metadata",
+		"description": "Read saved Kaggle notebook metadata through the official CLI, including attached data sources. The returned CLI metadata may omit an attached kernel's version; source hash or actual mounted input must be verified independently. Does not expose or stop session IDs.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook or owner/notebook/version"}}, "required": []string{"kernel"}, "additionalProperties": false},
+		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true},
+	},
+	{
 		"name":        "local_kernel_logs",
 		"description": "Read a bounded latest-tail log snapshot via Kaggle CLI (`kaggle kernels logs`). Defaults to live follow mode for up to snapshot_seconds (default 10s, which bounds only this read snapshot and never limits job runtime). Reports truncation, timeouts, empty output, and incompleteness explicitly; versioned owner/notebook/version references are rejected.",
 		"inputSchema": map[string]any{
@@ -502,6 +508,8 @@ func (s *proxyServer) runLocal(w http.ResponseWriter, m message) {
 		s.runLocalLogs(w, m)
 	case "local_kernel_status":
 		s.runLocalStatus(w, m)
+	case "local_kernel_metadata":
+		s.runLocalMetadata(w, m)
 	case "local_kernel_delete":
 		s.runLocalDelete(w, m)
 	default:
@@ -513,6 +521,48 @@ func (s *proxyServer) runLocal(w http.ResponseWriter, m message) {
 			Uncertainty: "No local execution was performed.",
 		}, true)
 	}
+}
+
+func (s *proxyServer) runLocalMetadata(w http.ResponseWriter, m message) {
+	var a struct {
+		Kernel string `json:"kernel"`
+	}
+	d := json.NewDecoder(bytes.NewReader(m.Params.Arguments))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&a); err != nil || !kernelRef.MatchString(a.Kernel) {
+		replyJSON(w, m.ID, localToolError{Tool: "local_kernel_metadata", Source: "local_proxy_validation", Error: "Invalid kernel reference", ErrorKind: "invalid_argument", Uncertainty: "No CLI command was executed."}, true)
+		return
+	}
+	dir, err := os.MkdirTemp("", "kaggle-metadata-*")
+	if err != nil {
+		replyJSON(w, m.ID, localToolError{Tool: "local_kernel_metadata", Kernel: a.Kernel, Source: "local_proxy", Error: "Unable to create temporary directory", ErrorKind: "local_error"}, true)
+		return
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(context.Background(), s.cliTimeout)
+	defer cancel()
+	_, stderr, _, _, _, err := s.runCommandBounded(ctx, defaultMaxLogBytes, "kernels", "pull", a.Kernel, "-p", dir, "-m")
+	if err != nil {
+		replyJSON(w, m.ID, localToolError{Tool: "local_kernel_metadata", Kernel: a.Kernel, Source: "kaggle_cli_kernels_pull", Error: "Metadata retrieval failed", ErrorKind: "cli_error", Uncertainty: "No notebook input verification was performed.", Stderr: stderr}, true)
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "kernel-metadata.json"))
+	if err != nil || len(data) > 1<<20 {
+		replyJSON(w, m.ID, localToolError{Tool: "local_kernel_metadata", Kernel: a.Kernel, Source: "kaggle_cli_kernels_pull", Error: "Metadata missing or too large", ErrorKind: "invalid_response"}, true)
+		return
+	}
+	var metadata map[string]any
+	if json.Unmarshal(data, &metadata) != nil {
+		replyJSON(w, m.ID, localToolError{Tool: "local_kernel_metadata", Kernel: a.Kernel, Source: "kaggle_cli_kernels_pull", Error: "Metadata is not valid JSON", ErrorKind: "invalid_response"}, true)
+		return
+	}
+	result := map[string]any{"kernel": a.Kernel, "source": "kaggle_cli_kernels_pull", "uncertainty": "CLI metadata may omit input versions; verify mounted artifact hashes and runtime devices separately."}
+	for _, key := range []string{"id", "id_no", "title", "kernel_type", "language", "is_private", "enable_gpu", "enable_tpu", "enable_internet", "machine_shape", "kernel_sources", "dataset_sources", "competition_sources", "model_sources", "docker_image"} {
+		if value, ok := metadata[key]; ok {
+			result[key] = value
+		}
+	}
+	replyJSON(w, m.ID, result, false)
 }
 
 func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
@@ -875,7 +925,7 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete" || m.Params.Name == "local_kernel_logs") {
+	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete" || m.Params.Name == "local_kernel_logs" || m.Params.Name == "local_kernel_metadata") {
 		s.runLocal(w, m)
 		return
 	}
