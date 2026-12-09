@@ -4,25 +4,162 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
 var version = "dev"
-var client = &http.Client{Timeout: 45 * time.Second}
+
+const (
+	defaultUpstreamURL   = "https://www.kaggle.com/mcp"
+	defaultLogSeconds    = 10
+	minLogSeconds        = 1
+	maxLogSeconds        = 120
+	defaultMaxLogBytes   = 16384
+	minMaxLogBytes       = 256
+	maxMaxLogBytes       = 131072
+	maxTailLines         = 5000
+	defaultCLITimeout    = 30 * time.Second
+	defaultHTTPTimeout   = 120 * time.Second
+	maxRequestBodyBytes  = 4 << 20
+	maxResponseBodyBytes = 16 << 20
+)
+
 var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?:/[0-9]+)?$`)
+
 var additions = []map[string]any{
-	{"name": "local_kernel_logs", "description": "Read available live notebook logs for up to 10 seconds via Kaggle CLI. Empty output does not prove no progress; version suffixes are not supported.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook"}}, "required": []string{"kernel"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true}},
-	{"name": "local_kernel_status", "description": "Get the current notebook run status via Kaggle CLI. QUEUED does not mean execution succeeded.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook or owner/notebook/version"}}, "required": []string{"kernel"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true}},
-	{"name": "local_kernel_delete", "description": "Delete the specified Kaggle notebook or version. This is a destructive operation.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook or owner/notebook/version"}}, "required": []string{"kernel"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true}},
+	{
+		"name":        "local_kernel_logs",
+		"description": "Read a bounded latest-tail log snapshot via Kaggle CLI (`kaggle kernels logs`). Defaults to live follow mode for up to snapshot_seconds (default 10s, which bounds only this read snapshot and never limits job runtime). Reports truncation, timeouts, empty output, and incompleteness explicitly; versioned owner/notebook/version references are rejected.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"kernel": map[string]any{
+					"type":        "string",
+					"description": "owner/notebook (version suffixes are not supported)",
+				},
+				"mode": map[string]any{
+					"type":        "string",
+					"enum":        []string{"follow", "persisted"},
+					"description": "follow (default, streams live logs with -f for up to snapshot_seconds) or persisted (one-shot persisted log for completed runs)",
+				},
+				"snapshot_seconds": map[string]any{
+					"type":        "integer",
+					"minimum":     minLogSeconds,
+					"maximum":     maxLogSeconds,
+					"description": "Bounded wait window in seconds for follow mode (default 10). Only bounds this snapshot call, not the Kaggle job.",
+				},
+				"max_bytes": map[string]any{
+					"type":        "integer",
+					"minimum":     minMaxLogBytes,
+					"maximum":     maxMaxLogBytes,
+					"description": "Maximum log bytes returned from the tail of the output (default 16384).",
+				},
+				"tail_lines": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     maxTailLines,
+					"description": "Optional maximum number of trailing lines to return from the tail buffer.",
+				},
+			},
+			"required":             []string{"kernel"},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":   true,
+			"idempotentHint": true,
+			"openWorldHint":  true,
+		},
+	},
+	{
+		"name":        "local_kernel_status",
+		"description": "Get normalized machine-readable scheduler status via Kaggle CLI (`kaggle kernels status`). Keeps Kaggle scheduler COMPLETE distinct from application_status (unknown until outputs/logs are verified). QUEUED/ERROR/CANCEL_* are returned as valid status observations rather than tool errors.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"kernel": map[string]any{
+					"type":        "string",
+					"description": "owner/notebook or owner/notebook/version",
+				},
+			},
+			"required":             []string{"kernel"},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":   true,
+			"idempotentHint": true,
+			"openWorldHint":  true,
+		},
+	},
+	{
+		"name":        "local_kernel_delete",
+		"description": "Permanently delete an entire Kaggle notebook (`owner/notebook`) via Kaggle CLI. Destructive and irreversible: does NOT delete individual versions and does NOT cancel a running session (use upstream `cancel_notebook_session` with a verified kernelSessionId to cancel a running session).",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"kernel": map[string]any{
+					"type":        "string",
+					"description": "owner/notebook (version suffixes are rejected; deletion targets the entire notebook)",
+				},
+			},
+			"required":             []string{"kernel"},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":    false,
+			"destructiveHint": true,
+			"idempotentHint":  false,
+			"openWorldHint":   true,
+		},
+	},
+}
+
+type proxyServer struct {
+	upstreamURL       string
+	kaggleBin         string
+	tokenPath         string
+	httpClient        *http.Client
+	defaultLogTimeout time.Duration
+	cliTimeout        time.Duration
+	defaultMaxBytes   int
+}
+
+func newDefaultServer() *proxyServer {
+	return &proxyServer{
+		upstreamURL:       defaultUpstreamURL,
+		httpClient:        &http.Client{Timeout: defaultHTTPTimeout},
+		defaultLogTimeout: defaultLogSeconds * time.Second,
+		cliTimeout:        defaultCLITimeout,
+		defaultMaxBytes:   defaultMaxLogBytes,
+	}
+}
+
+var defaultServer = newDefaultServer()
+
+func (s *proxyServer) resolveKaggleBin() string {
+	if s.kaggleBin != "" {
+		return s.kaggleBin
+	}
+	return filepath.Join(os.Getenv("HOME"), ".local/bin/kaggle")
+}
+
+func (s *proxyServer) resolveTokenPath() string {
+	if s.tokenPath != "" {
+		return s.tokenPath
+	}
+	return filepath.Join(os.Getenv("HOME"), ".kaggle/access_token")
 }
 
 type message struct {
@@ -35,122 +172,788 @@ type message struct {
 	} `json:"params"`
 }
 
-func reply(w http.ResponseWriter, id json.RawMessage, text string, fail bool) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": fail}})
+type normalizedKernelStatus struct {
+	Kernel              string `json:"kernel"`
+	Source              string `json:"source"`
+	SchedulerStatus     string `json:"scheduler_status"`
+	RawStatus           string `json:"raw_status,omitempty"`
+	SchedulerOutcome    string `json:"scheduler_outcome"`
+	Terminal            bool   `json:"terminal"`
+	ApplicationStatus   string `json:"application_status"`
+	ApplicationVerified bool   `json:"application_verified"`
+	FailureMessage      string `json:"failure_message,omitempty"`
+	Uncertainty         string `json:"uncertainty"`
+	RawOutput           string `json:"raw_output"`
+	Stderr              string `json:"stderr,omitempty"`
 }
-func runLocal(w http.ResponseWriter, m message) {
+
+type logSnapshotResult struct {
+	Kernel             string `json:"kernel"`
+	Source             string `json:"source"`
+	Mode               string `json:"mode"`
+	SnapshotSeconds    int    `json:"snapshot_seconds,omitempty"`
+	TimedOut           bool   `json:"timed_out"`
+	Incomplete         bool   `json:"incomplete"`
+	Empty              bool   `json:"empty"`
+	Truncated          bool   `json:"truncated"`
+	TruncationStrategy string `json:"truncation_strategy"`
+	MaxBytes           int    `json:"max_bytes"`
+	TailLines          *int   `json:"tail_lines,omitempty"`
+	TotalStdoutBytes   int64  `json:"total_stdout_bytes"`
+	ReturnedBytes      int    `json:"returned_bytes"`
+	DroppedPrefixBytes int64  `json:"dropped_prefix_bytes"`
+	StreamDisconnected bool   `json:"stream_disconnected,omitempty"`
+	Logs               string `json:"logs"`
+	Stderr             string `json:"stderr,omitempty"`
+	Uncertainty        string `json:"uncertainty"`
+}
+
+type deleteKernelResult struct {
+	Kernel           string `json:"kernel"`
+	Action           string `json:"action"`
+	Scope            string `json:"scope"`
+	Deleted          bool   `json:"deleted"`
+	CancelledSession bool   `json:"cancelled_session"`
+	Source           string `json:"source"`
+	RawOutput        string `json:"raw_output"`
+	Stderr           string `json:"stderr,omitempty"`
+	Note             string `json:"note"`
+}
+
+type localToolError struct {
+	Tool        string `json:"tool"`
+	Kernel      string `json:"kernel,omitempty"`
+	Source      string `json:"source"`
+	Error       string `json:"error"`
+	ErrorKind   string `json:"error_kind"`
+	TimedOut    bool   `json:"timed_out,omitempty"`
+	ExitCode    *int   `json:"exit_code,omitempty"`
+	Stdout      string `json:"stdout,omitempty"`
+	Stderr      string `json:"stderr,omitempty"`
+	Uncertainty string `json:"uncertainty"`
+}
+
+type tailBuffer struct {
+	mu    sync.Mutex
+	limit int
+	total int64
+	buf   []byte
+}
+
+func newTailBuffer(limit int) *tailBuffer {
+	if limit <= 0 {
+		limit = defaultMaxLogBytes
+	}
+	return &tailBuffer{limit: limit}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	b.total += int64(n)
+	if n >= b.limit {
+		b.buf = append(b.buf[:0], p[n-b.limit:]...)
+		return n, nil
+	}
+	if len(b.buf)+n <= b.limit {
+		b.buf = append(b.buf, p...)
+		return n, nil
+	}
+	drop := len(b.buf) + n - b.limit
+	copy(b.buf, b.buf[drop:])
+	b.buf = append(b.buf[:len(b.buf)-drop], p...)
+	return n, nil
+}
+
+func (b *tailBuffer) snapshot() (text string, totalBytes int64, droppedBytes int64, truncated bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	totalBytes = b.total
+	out := append([]byte(nil), b.buf...)
+	droppedBytes = totalBytes - int64(len(out))
+	if droppedBytes > 0 {
+		// Advance past any split leading UTF-8 continuation bytes so output remains valid UTF-8.
+		skipped := 0
+		for skipped < 3 && len(out) > 0 && (out[0]&0xC0) == 0x80 {
+			out = out[1:]
+			skipped++
+		}
+		droppedBytes += int64(skipped)
+		truncated = true
+	}
+	return string(out), totalBytes, droppedBytes, truncated
+}
+
+func applyTailLines(s string, maxLines int) (string, bool) {
+	if maxLines <= 0 || s == "" {
+		return s, false
+	}
+	end := len(s)
+	if s[end-1] == '\n' {
+		end--
+	}
+	lines := 1
+	for i := end - 1; i >= 0; i-- {
+		if s[i] == '\n' {
+			if lines == maxLines {
+				return s[i+1:], true
+			}
+			lines++
+		}
+	}
+	return s, false
+}
+
+func replyJSON(w http.ResponseWriter, id json.RawMessage, payload any, fail bool) {
+	w.Header().Set("Content-Type", "application/json")
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		raw = []byte(fmt.Sprintf(`{"error":%q}`, err.Error()))
+		fail = true
+	}
+	res := map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": string(raw)}},
+		"isError": fail,
+	}
+	if !fail {
+		res["structuredContent"] = payload
+	}
+	respID := id
+	if len(bytes.TrimSpace(respID)) == 0 {
+		respID = json.RawMessage("null")
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      respID,
+		"result":  res,
+	})
+}
+
+func writeJSONRPCError(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string, data map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	respID := id
+	if len(bytes.TrimSpace(respID)) == 0 {
+		respID = json.RawMessage("null")
+	}
+	errObj := map[string]any{
+		"code":    code,
+		"message": msg,
+	}
+	if data != nil {
+		errObj["data"] = data
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      respID,
+		"error":   errObj,
+	})
+}
+
+func parseKernelStatusOutput(kernel, stdout, stderr string) normalizedKernelStatus {
+	var rawStatus string
+	var failureMessage string
+	lines := strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if rawStatus == "" {
+			if idx := strings.Index(line, `has status "`); idx >= 0 {
+				rest := line[idx+len(`has status "`):]
+				if end := strings.LastIndex(rest, `"`); end >= 0 {
+					rawStatus = rest[:end]
+				}
+			}
+		}
+		if failureMessage == "" && strings.HasPrefix(line, `Failure message: "`) {
+			rest := strings.TrimPrefix(line, `Failure message: "`)
+			if strings.HasSuffix(rest, `"`) && len(rest) >= 1 {
+				failureMessage = rest[:len(rest)-1]
+			} else {
+				tail := strings.TrimRight(strings.Join(lines[i:], "\n"), "\n")
+				tail = strings.TrimPrefix(tail, `Failure message: "`)
+				if end := strings.LastIndex(tail, `"`); end >= 0 {
+					failureMessage = tail[:end]
+				} else {
+					failureMessage = tail
+				}
+			}
+		}
+	}
+
+	norm := strings.ToUpper(strings.TrimSpace(rawStatus))
+	norm = strings.TrimPrefix(norm, "KERNELWORKERSTATUS.")
+
+	res := normalizedKernelStatus{
+		Kernel:              kernel,
+		Source:              "kaggle_cli_kernels_status",
+		RawStatus:           rawStatus,
+		ApplicationStatus:   "unknown",
+		ApplicationVerified: false,
+		FailureMessage:      failureMessage,
+		RawOutput:           stdout,
+		Stderr:              stderr,
+	}
+
+	switch norm {
+	case "QUEUED":
+		res.SchedulerStatus = "QUEUED"
+		res.SchedulerOutcome = "pending"
+		res.Terminal = false
+		res.Uncertainty = "Job is queued in Kaggle scheduler; remaining quota or submission does not guarantee accelerator allocation or start time."
+	case "NEW_SCRIPT":
+		res.SchedulerStatus = "NEW_SCRIPT"
+		res.SchedulerOutcome = "pending"
+		res.Terminal = false
+		res.Uncertainty = "Kernel is in NEW_SCRIPT state and has not completed execution."
+	case "RUNNING":
+		res.SchedulerStatus = "RUNNING"
+		res.SchedulerOutcome = "running"
+		res.Terminal = false
+		res.Uncertainty = "Job is running on a Kaggle worker; requested accelerator allocation and application progress must be verified via logs and outputs."
+	case "COMPLETE":
+		res.SchedulerStatus = "COMPLETE"
+		res.SchedulerOutcome = "completed"
+		res.Terminal = true
+		res.Uncertainty = "Kaggle scheduler COMPLETE only indicates the worker process exited; it does not verify application success, caught exceptions, or accelerator computation. Inspect outputs and logs."
+	case "ERROR":
+		res.SchedulerStatus = "ERROR"
+		res.SchedulerOutcome = "error"
+		res.Terminal = true
+		res.ApplicationStatus = "failed"
+		res.Uncertainty = "Kaggle worker reported ERROR; inspect failure_message and logs to distinguish notebook exceptions from infrastructure failures."
+	case "CANCEL_REQUESTED":
+		res.SchedulerStatus = "CANCEL_REQUESTED"
+		res.SchedulerOutcome = "cancelling"
+		res.Terminal = false
+		res.Uncertainty = "Cancellation was requested; worker release is not yet confirmed terminal."
+	case "CANCEL_ACKNOWLEDGED":
+		res.SchedulerStatus = "CANCEL_ACKNOWLEDGED"
+		res.SchedulerOutcome = "cancelled"
+		res.Terminal = true
+		res.ApplicationStatus = "cancelled"
+		res.Uncertainty = "Kaggle scheduler acknowledged cancellation; verify accelerator quota or outputs separately if needed."
+	default:
+		res.SchedulerStatus = "UNKNOWN"
+		res.SchedulerOutcome = "unknown"
+		res.Terminal = false
+		res.Uncertainty = "Could not parse a recognized Kaggle scheduler status from CLI output; remote job state is unknown."
+	}
+	return res
+}
+
+func classifyCLIError(tool, kernel, source string, err error, timedOut bool, stdout, stderr, uncertainty string) localToolError {
+	combined := stdout + "\n" + stderr + "\n" + err.Error()
+	kind := "cli_failed"
+	var exitCode *int
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		code := exitErr.ExitCode()
+		exitCode = &code
+	}
+	switch {
+	case timedOut:
+		kind = "cli_timeout"
+	case errors.Is(err, exec.ErrNotFound) || os.IsNotExist(err):
+		kind = "cli_not_found"
+	case strings.Contains(combined, "401") || strings.Contains(combined, "403") || strings.Contains(combined, "Permission 'kernels.get' was denied") || strings.Contains(combined, "Unauthorized"):
+		kind = "auth_or_permission"
+	case strings.Contains(combined, "404") || strings.Contains(combined, "Not Found"):
+		kind = "not_found"
+	case strings.Contains(combined, "429") || strings.Contains(combined, "500") || strings.Contains(combined, "502") || strings.Contains(combined, "503") || strings.Contains(combined, "504"):
+		kind = "upstream_http"
+	}
+	return localToolError{
+		Tool:        tool,
+		Kernel:      kernel,
+		Source:      source,
+		Error:       err.Error(),
+		ErrorKind:   kind,
+		TimedOut:    timedOut,
+		ExitCode:    exitCode,
+		Stdout:      stdout,
+		Stderr:      stderr,
+		Uncertainty: uncertainty,
+	}
+}
+
+func (s *proxyServer) runCommandBounded(ctx context.Context, maxBytes int, args ...string) (stdout, stderr string, stdoutTotal, stdoutDropped int64, stdoutTruncated bool, err error) {
+	cmd := exec.CommandContext(ctx, s.resolveKaggleBin(), args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
+	outBuf := newTailBuffer(maxBytes)
+	errBuf := newTailBuffer(defaultMaxLogBytes)
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+	err = cmd.Run()
+	stdout, stdoutTotal, stdoutDropped, stdoutTruncated = outBuf.snapshot()
+	stderr, _, _, _ = errBuf.snapshot()
+	return stdout, stderr, stdoutTotal, stdoutDropped, stdoutTruncated, err
+}
+
+func (s *proxyServer) runLocal(w http.ResponseWriter, m message) {
+	switch m.Params.Name {
+	case "local_kernel_logs":
+		s.runLocalLogs(w, m)
+	case "local_kernel_status":
+		s.runLocalStatus(w, m)
+	case "local_kernel_delete":
+		s.runLocalDelete(w, m)
+	default:
+		replyJSON(w, m.ID, localToolError{
+			Tool:        m.Params.Name,
+			Source:      "local_proxy",
+			Error:       "Unknown local tool",
+			ErrorKind:   "unknown_tool",
+			Uncertainty: "No local execution was performed.",
+		}, true)
+	}
+}
+
+func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
+	var a struct {
+		Kernel          string `json:"kernel"`
+		Mode            string `json:"mode"`
+		SnapshotSeconds *int   `json:"snapshot_seconds"`
+		MaxBytes        *int   `json:"max_bytes"`
+		TailLines       *int   `json:"tail_lines"`
+	}
+	d := json.NewDecoder(bytes.NewReader(m.Params.Arguments))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&a); err != nil || !kernelRef.MatchString(a.Kernel) {
+		replyJSON(w, m.ID, localToolError{
+			Tool:        "local_kernel_logs",
+			Kernel:      a.Kernel,
+			Source:      "local_proxy_validation",
+			Error:       "Invalid kernel reference or arguments; expected owner/notebook",
+			ErrorKind:   "invalid_argument",
+			Uncertainty: "No CLI command was executed.",
+		}, true)
+		return
+	}
+	if strings.Count(a.Kernel, "/") != 1 {
+		replyJSON(w, m.ID, localToolError{
+			Tool:        "local_kernel_logs",
+			Kernel:      a.Kernel,
+			Source:      "local_proxy_validation",
+			Error:       "Version-specific logs are not supported; pass owner/notebook",
+			ErrorKind:   "invalid_argument",
+			Uncertainty: "No CLI command was executed because CLI versioned log streaming is rejected by policy.",
+		}, true)
+		return
+	}
+	mode := a.Mode
+	if mode == "" {
+		mode = "follow"
+	}
+	if mode != "follow" && mode != "persisted" {
+		replyJSON(w, m.ID, localToolError{
+			Tool:        "local_kernel_logs",
+			Kernel:      a.Kernel,
+			Source:      "local_proxy_validation",
+			Error:       "Invalid mode; expected follow or persisted",
+			ErrorKind:   "invalid_argument",
+			Uncertainty: "No CLI command was executed.",
+		}, true)
+		return
+	}
+	snapshotDuration := s.defaultLogTimeout
+	snapshotSec := int(snapshotDuration / time.Second)
+	if snapshotSec <= 0 {
+		snapshotSec = defaultLogSeconds
+	}
+	if a.SnapshotSeconds != nil {
+		if *a.SnapshotSeconds < minLogSeconds || *a.SnapshotSeconds > maxLogSeconds {
+			replyJSON(w, m.ID, localToolError{
+				Tool:        "local_kernel_logs",
+				Kernel:      a.Kernel,
+				Source:      "local_proxy_validation",
+				Error:       fmt.Sprintf("snapshot_seconds must be between %d and %d", minLogSeconds, maxLogSeconds),
+				ErrorKind:   "invalid_argument",
+				Uncertainty: "No CLI command was executed.",
+			}, true)
+			return
+		}
+		snapshotSec = *a.SnapshotSeconds
+		snapshotDuration = time.Duration(snapshotSec) * time.Second
+	}
+	maxBytes := s.defaultMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxLogBytes
+	}
+	if a.MaxBytes != nil {
+		if *a.MaxBytes < minMaxLogBytes || *a.MaxBytes > maxMaxLogBytes {
+			replyJSON(w, m.ID, localToolError{
+				Tool:        "local_kernel_logs",
+				Kernel:      a.Kernel,
+				Source:      "local_proxy_validation",
+				Error:       fmt.Sprintf("max_bytes must be between %d and %d", minMaxLogBytes, maxMaxLogBytes),
+				ErrorKind:   "invalid_argument",
+				Uncertainty: "No CLI command was executed.",
+			}, true)
+			return
+		}
+		maxBytes = *a.MaxBytes
+	}
+	if a.TailLines != nil && (*a.TailLines < 1 || *a.TailLines > maxTailLines) {
+		replyJSON(w, m.ID, localToolError{
+			Tool:        "local_kernel_logs",
+			Kernel:      a.Kernel,
+			Source:      "local_proxy_validation",
+			Error:       fmt.Sprintf("tail_lines must be between 1 and %d", maxTailLines),
+			ErrorKind:   "invalid_argument",
+			Uncertainty: "No CLI command was executed.",
+		}, true)
+		return
+	}
+
+	args := []string{"kernels", "logs"}
+	source := "kaggle_cli_logs_persisted"
+	timeout := s.cliTimeout
+	if mode == "follow" {
+		args = append(args, "-f")
+		source = "kaggle_cli_logs_follow"
+		timeout = snapshotDuration
+	}
+	args = append(args, a.Kernel)
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	stdout, stderr, totalBytes, droppedBytes, bufTruncated, err := s.runCommandBounded(ctx, maxBytes, args...)
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if err != nil && !timedOut {
+		replyJSON(w, m.ID, classifyCLIError(
+			"local_kernel_logs",
+			a.Kernel,
+			source,
+			err,
+			false,
+			stdout,
+			stderr,
+			"Log retrieval failed; this does not establish whether the Kaggle job succeeded, failed, or is still running.",
+		), true)
+		return
+	}
+
+	logs := stdout
+	linesDropped := false
+	if a.TailLines != nil {
+		var trimmed string
+		trimmed, linesDropped = applyTailLines(logs, *a.TailLines)
+		droppedBytes += int64(len(logs) - len(trimmed))
+		logs = trimmed
+	}
+	truncated := bufTruncated || linesDropped
+	empty := len(logs) == 0
+	streamDisconnected := strings.Contains(stderr, "giving up") || strings.Contains(stderr, "Log stream connection failed")
+	incomplete := timedOut || truncated || empty || streamDisconnected
+
+	var reasons []string
+	if timedOut {
+		reasons = append(reasons, fmt.Sprintf("snapshot window (%ds) elapsed while streaming live logs; the Kaggle job may still be running and additional logs may follow", snapshotSec))
+	}
+	if truncated {
+		reasons = append(reasons, fmt.Sprintf("output truncated to latest %d bytes (%d prefix bytes omitted)", len(logs), droppedBytes))
+	}
+	if empty {
+		reasons = append(reasons, "no log output was received; empty logs do not prove the job is idle, queued, or failed")
+	}
+	if streamDisconnected {
+		reasons = append(reasons, "Kaggle CLI log stream disconnected after retry failures before end-of-log")
+	}
+	uncertainty := "Bounded log snapshot reached stream/command end within limits; logs alone do not prove application or accelerator success unless explicitly verified."
+	if len(reasons) > 0 {
+		uncertainty = "Incomplete log snapshot: " + strings.Join(reasons, "; ") + "."
+	}
+
+	res := logSnapshotResult{
+		Kernel:             a.Kernel,
+		Source:             source,
+		Mode:               mode,
+		TimedOut:           timedOut,
+		Incomplete:         incomplete,
+		Empty:              empty,
+		Truncated:          truncated,
+		TruncationStrategy: "tail",
+		MaxBytes:           maxBytes,
+		TailLines:          a.TailLines,
+		TotalStdoutBytes:   totalBytes,
+		ReturnedBytes:      len(logs),
+		DroppedPrefixBytes: droppedBytes,
+		StreamDisconnected: streamDisconnected,
+		Logs:               logs,
+		Stderr:             stderr,
+		Uncertainty:        uncertainty,
+	}
+	if mode == "follow" {
+		res.SnapshotSeconds = snapshotSec
+	}
+	replyJSON(w, m.ID, res, false)
+}
+
+func (s *proxyServer) runLocalStatus(w http.ResponseWriter, m message) {
 	var a struct {
 		Kernel string `json:"kernel"`
 	}
 	d := json.NewDecoder(bytes.NewReader(m.Params.Arguments))
 	d.DisallowUnknownFields()
-	if d.Decode(&a) != nil || !kernelRef.MatchString(a.Kernel) {
-		reply(w, m.ID, "Invalid kernel reference; expected owner/notebook[/version]", true)
+	if err := d.Decode(&a); err != nil || !kernelRef.MatchString(a.Kernel) {
+		replyJSON(w, m.ID, localToolError{
+			Tool:        "local_kernel_status",
+			Kernel:      a.Kernel,
+			Source:      "local_proxy_validation",
+			Error:       "Invalid kernel reference; expected owner/notebook[/version]",
+			ErrorKind:   "invalid_argument",
+			Uncertainty: "No CLI command was executed.",
+		}, true)
 		return
 	}
-	if m.Params.Name == "local_kernel_logs" {
-		if strings.Count(a.Kernel, "/") != 1 {
-			reply(w, m.ID, "Version-specific logs are not supported", true)
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("HOME"), ".local/bin/kaggle"), "kernels", "logs", "-f", a.Kernel)
-		var out limitedBuffer
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		err := cmd.Run()
-		if err != nil && ctx.Err() == nil {
-			reply(w, m.ID, fmt.Sprintf("CLI failed: %v\n%s", err, out.String()), true)
-			return
-		}
-		reply(w, m.ID, fmt.Sprintf("Live log snapshot (up to 10 seconds; may be incomplete):\n%s", out.String()), false)
-		return
-	}
-	args := []string{"kernels", "status", a.Kernel}
-	if m.Params.Name == "local_kernel_delete" {
-		args = []string{"kernels", "delete", a.Kernel, "--yes"}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), s.cliTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("HOME"), ".local/bin/kaggle"), args...)
-	out, err := cmd.CombinedOutput()
-	if len(out) > 16384 {
-		out = out[:16384]
-	}
+	stdout, stderr, _, _, _, err := s.runCommandBounded(ctx, defaultMaxLogBytes, "kernels", "status", a.Kernel)
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	if err != nil {
-		reply(w, m.ID, fmt.Sprintf("CLI failed: %v\n%s", err, out), true)
+		replyJSON(w, m.ID, classifyCLIError(
+			"local_kernel_status",
+			a.Kernel,
+			"kaggle_cli_kernels_status",
+			err,
+			timedOut,
+			stdout,
+			stderr,
+			"Status query failed or timed out; remote Kaggle job state is unknown. Do not assume failure or auto-retry non-idempotent job submissions.",
+		), true)
 		return
 	}
-	reply(w, m.ID, string(out), false)
+	replyJSON(w, m.ID, parseKernelStatusOutput(a.Kernel, stdout, stderr), false)
 }
 
-type limitedBuffer struct{ bytes.Buffer }
+func (s *proxyServer) runLocalDelete(w http.ResponseWriter, m message) {
+	var a struct {
+		Kernel string `json:"kernel"`
+	}
+	d := json.NewDecoder(bytes.NewReader(m.Params.Arguments))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&a); err != nil || !kernelRef.MatchString(a.Kernel) {
+		replyJSON(w, m.ID, localToolError{
+			Tool:        "local_kernel_delete",
+			Kernel:      a.Kernel,
+			Source:      "local_proxy_validation",
+			Error:       "Invalid kernel reference; expected owner/notebook",
+			ErrorKind:   "invalid_argument",
+			Uncertainty: "No deletion was performed.",
+		}, true)
+		return
+	}
+	if strings.Count(a.Kernel, "/") != 1 {
+		replyJSON(w, m.ID, localToolError{
+			Tool:        "local_kernel_delete",
+			Kernel:      a.Kernel,
+			Source:      "local_proxy_validation",
+			Error:       "Kaggle CLI does not support deleting individual kernel versions; pass owner/notebook to permanently delete the entire notebook, or use cancel_notebook_session with a kernelSessionId to cancel a running session",
+			ErrorKind:   "invalid_argument",
+			Uncertainty: "No deletion or cancellation was performed.",
+		}, true)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.cliTimeout)
+	defer cancel()
+	stdout, stderr, _, _, _, err := s.runCommandBounded(ctx, defaultMaxLogBytes, "kernels", "delete", a.Kernel, "--yes")
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if err != nil {
+		replyJSON(w, m.ID, classifyCLIError(
+			"local_kernel_delete",
+			a.Kernel,
+			"kaggle_cli_kernels_delete",
+			err,
+			timedOut,
+			stdout,
+			stderr,
+			"Deletion command failed or timed out; notebook deletion state is unknown. Do not auto-retry without checking local_kernel_status or get_notebook_info.",
+		), true)
+		return
+	}
+	replyJSON(w, m.ID, deleteKernelResult{
+		Kernel:           a.Kernel,
+		Action:           "delete_kernel",
+		Scope:            "entire_notebook",
+		Deleted:          true,
+		CancelledSession: false,
+		Source:           "kaggle_cli_kernels_delete",
+		RawOutput:        stdout,
+		Stderr:           stderr,
+		Note:             "Permanent notebook deletion completed. This removes the entire notebook resource and is distinct from cancel_notebook_session (which cancels a running session by kernelSessionId).",
+	}, false)
+}
 
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	remaining := 16384 - b.Len()
-	if remaining > 0 {
-		if len(p) > remaining {
-			p = p[:remaining]
+func extractSSEPayloads(data []byte) [][]byte {
+	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
+	blocks := strings.Split(normalized, "\n\n")
+	var payloads [][]byte
+	for _, block := range blocks {
+		var dataLines []string
+		for _, line := range strings.Split(block, "\n") {
+			if strings.HasPrefix(line, "data:") {
+				val := strings.TrimPrefix(line, "data:")
+				val = strings.TrimPrefix(val, " ")
+				dataLines = append(dataLines, val)
+			}
 		}
-		_, _ = b.Buffer.Write(p)
+		if len(dataLines) > 0 {
+			joined := strings.TrimSpace(strings.Join(dataLines, "\n"))
+			if joined != "" {
+				payloads = append(payloads, []byte(joined))
+			}
+		}
 	}
-	return n, nil
+	return payloads
 }
-func handler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		http.Error(w, "POST required", 405)
+
+func extractJSONRPCPayload(contentType string, data []byte) ([]byte, bool) {
+	isResponse := func(p []byte) (hasJSONRPC bool, hasOutcome bool) {
+		var probe map[string]any
+		if json.Unmarshal(p, &probe) != nil {
+			return false, false
+		}
+		_, hasJSONRPC = probe["jsonrpc"]
+		_, hasResult := probe["result"]
+		_, hasError := probe["error"]
+		return hasJSONRPC, hasResult || hasError
+	}
+	if strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+		var fallback []byte
+		for _, p := range extractSSEPayloads(data) {
+			hasJSONRPC, hasOutcome := isResponse(p)
+			if hasOutcome {
+				return p, true
+			}
+			if hasJSONRPC && fallback == nil {
+				fallback = p
+			}
+		}
+		if fallback != nil {
+			return fallback, true
+		}
+		return nil, false
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, false
+	}
+	hasJSONRPC, hasOutcome := isResponse(trimmed)
+	if hasOutcome || hasJSONRPC {
+		return trimmed, true
+	}
+	return nil, false
+}
+
+func sanitizeUpstreamSnippet(data []byte, limit int) string {
+	s := strings.TrimSpace(string(data))
+	if len(s) > limit {
+		s = s[:limit] + "...(truncated)"
+	}
+	return s
+}
+
+func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
 		return
 	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil || len(b) >= 4<<20 {
-		http.Error(w, "request too large", 413)
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes))
+	if err != nil || len(b) >= maxRequestBodyBytes {
+		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var m message
 	if json.Unmarshal(b, &m) != nil {
-		http.Error(w, "invalid JSON", 400)
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
 	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete" || m.Params.Name == "local_kernel_logs") {
-		runLocal(w, m)
+		s.runLocal(w, m)
 		return
 	}
-	token, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".kaggle/access_token"))
+	tokenBytes, err := os.ReadFile(s.resolveTokenPath())
+	token := strings.TrimSpace(string(tokenBytes))
+	if err != nil || token == "" {
+		writeJSONRPCError(w, http.StatusServiceUnavailable, m.ID, -32001, "Kaggle token unavailable", map[string]any{
+			"source":      "local_proxy",
+			"uncertainty": "Local Kaggle access token could not be read; upstream MCP was not contacted.",
+		})
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.upstreamURL, bytes.NewReader(b))
 	if err != nil {
-		http.Error(w, "Kaggle token unavailable", 503)
+		writeJSONRPCError(w, http.StatusInternalServerError, m.ID, -32603, "failed to construct upstream request", map[string]any{
+			"source":      "local_proxy",
+			"uncertainty": "Upstream MCP was not contacted.",
+		})
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), "POST", "https://www.kaggle.com/mcp", bytes.NewReader(b))
-	if err != nil {
-		http.Error(w, "request failed", 500)
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := client.Do(req)
+	for _, name := range []string{"MCP-Protocol-Version", "Mcp-Method"} {
+		if value := r.Header.Get(name); value != "" {
+			req.Header.Set(name, value)
+		}
+	}
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		http.Error(w, "upstream unavailable", 502)
+		status := http.StatusBadGateway
+		timedOut := errors.Is(err, context.DeadlineExceeded)
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			timedOut = true
+		}
+		if timedOut && r.Context().Err() == nil {
+			status = http.StatusGatewayTimeout
+		}
+		writeJSONRPCError(w, status, m.ID, -32002, "upstream unavailable", map[string]any{
+			"source":      "upstream_kaggle_mcp",
+			"timed_out":   timedOut,
+			"uncertainty": "Upstream request failed or timed out before a complete response; remote state is uncertain for non-idempotent operations. Verify status before retrying.",
+		})
 		return
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil || len(data) >= 16<<20 {
-		http.Error(w, "upstream response too large", 502)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+	if err != nil || len(data) >= maxResponseBodyBytes {
+		writeJSONRPCError(w, http.StatusBadGateway, m.ID, -32002, "upstream response unreadable or too large", map[string]any{
+			"source":      "upstream_kaggle_mcp",
+			"uncertainty": "Upstream response was truncated or failed during read; remote state is uncertain.",
+		})
 		return
 	}
-	if m.Method == "tools/list" && resp.StatusCode == 200 {
-		raw := data
-		if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-			for _, line := range strings.Split(string(data), "\n") {
-				if strings.HasPrefix(line, "data: ") {
-					raw = []byte(strings.TrimPrefix(line, "data: "))
-					break
-				}
-			}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if raw, ok := extractJSONRPCPayload(resp.Header.Get("Content-Type"), data); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(raw)
+			return
+		}
+		writeJSONRPCError(w, resp.StatusCode, m.ID, -32002, fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode), map[string]any{
+			"source":               "upstream_kaggle_mcp",
+			"upstream_http_status": resp.StatusCode,
+			"upstream_excerpt":     sanitizeUpstreamSnippet(data, 512),
+			"uncertainty":          "Upstream returned a non-2xx non-JSON-RPC HTTP response; verify job/session state before retrying non-idempotent operations.",
+		})
+		return
+	}
+	if m.Method == "tools/list" {
+		raw, ok := extractJSONRPCPayload(resp.Header.Get("Content-Type"), data)
+		if !ok {
+			writeJSONRPCError(w, http.StatusBadGateway, m.ID, -32002, "invalid upstream tools/list response", map[string]any{
+				"source":      "upstream_kaggle_mcp",
+				"uncertainty": "Upstream returned HTTP 200 for tools/list without a valid JSON-RPC payload.",
+			})
+			return
 		}
 		var obj map[string]any
 		if json.Unmarshal(raw, &obj) == nil {
@@ -161,16 +964,40 @@ func handler(w http.ResponseWriter, r *http.Request) {
 					}
 					result["tools"] = list
 					w.Header().Set("Content-Type", "application/json")
-					json.NewEncoder(w).Encode(obj)
+					_ = json.NewEncoder(w).Encode(obj)
 					return
 				}
 			}
+			if _, hasErr := obj["error"]; hasErr {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(raw)
+				return
+			}
 		}
+		writeJSONRPCError(w, http.StatusBadGateway, m.ID, -32002, "unexpected upstream tools/list schema", map[string]any{
+			"source":      "upstream_kaggle_mcp",
+			"uncertainty": "Upstream tools/list response did not contain result.tools or error.",
+		})
+		return
 	}
-	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	if m.Method == "tools/call" && len(bytes.TrimSpace(data)) == 0 {
+		writeJSONRPCError(w, http.StatusBadGateway, m.ID, -32002, "empty upstream tools/call response", map[string]any{
+			"source":      "upstream_kaggle_mcp",
+			"uncertainty": "Upstream returned HTTP 200 with an empty body; note this differs from a valid `{}` JSON result inside a JSON-RPC payload.",
+		})
+		return
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
 	w.WriteHeader(resp.StatusCode)
-	w.Write(data)
+	_, _ = w.Write(data)
 }
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	defaultServer.handler(w, r)
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
 		fmt.Println(version)
