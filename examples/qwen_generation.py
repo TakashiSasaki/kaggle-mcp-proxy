@@ -83,11 +83,25 @@ def correct(answer):
     return answer.strip().rstrip("。") in {"東京", "東京都"}
 
 
+def file_digest(path):
+    # Reading a cold multi-GB Kaggle mount can take longer than inference.
+    digest = hashlib.sha256()
+    read = 0
+    last = time.monotonic()
+    with path.open("rb") as f:
+        while data := f.read(8 << 20):
+            digest.update(data)
+            read += len(data)
+            if time.monotonic() - last >= 15:
+                print(now(), RUN_ID, "hashing", path.name, read, "bytes", flush=True)
+                last = time.monotonic()
+    return digest.hexdigest()
+
+
 def verify_model(report, root, expected):
     report.update(input=str(root), sha256={})
     for name, target in expected.items():
-        with (root / name).open("rb") as f:
-            actual = hashlib.file_digest(f, "sha256").hexdigest()
+        actual = file_digest(root / name)
         report["sha256"][name] = actual
         check(actual == target, f"Unexpected {name} hash")
     check({x.name for x in root.glob("*.safetensors")} ==
@@ -164,7 +178,8 @@ def decode(torch, device, tokenizer, model, question):
     check(0 < len(generated) <= LIMIT and answer, "Missing or oversized decoded answer")
     return dict(rendered_prompt=prompt, input_tokens=count, generate_seconds=elapsed,
                 device=str(output.device), output_tokens_including_special=len(generated),
-                output_token_ids=generated, answer=answer, answer_correct=correct(answer))
+                output_token_ids=generated, answer=answer, answer_correct=correct(answer),
+                mentions_tokyo="東京" in answer)
 
 
 def main():

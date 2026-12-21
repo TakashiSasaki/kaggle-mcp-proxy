@@ -1,4 +1,4 @@
-"""Offline Kaggle batch test for CUDA or TPU. See docs/experiments.md."""
+"""Offline Kaggle batch test for CUDA, TPU or a JAX CPU control."""
 
 import hashlib
 import json
@@ -114,20 +114,21 @@ def batch():
     )
 
 
-def tpu(report):
+def jax_encoder(report, platform_name):
     import jax
     import jax.numpy as jnp
     import numpy as np
 
-    devices = jax.devices("tpu")
+    # Request the specified backend. Missing TPU support must fail the probe.
+    devices = jax.devices(platform_name)
     report["devices"] = [str(d) for d in devices]
     device = devices[0]
     report["device_kind"] = device.device_kind
     probe = jax.device_put(np.arange(1, 4, dtype=np.float32), device)
-    check(device.platform == "tpu" and float(probe @ probe) == 14, "TPU probe failed")
+    check(device.platform == platform_name and float(probe @ probe) == 14, "JAX probe failed")
     stage(report, "verify_inputs")
     root = check_inputs(report)
-    stage(report, "load_tpu")
+    stage(report, "load_" + platform_name)
     # Read only the pinned FP32 tensors. No pickle or model-supplied Python.
     weights = {}
     with (root / "model.safetensors").open("rb") as f:
@@ -153,7 +154,7 @@ def tpu(report):
     def dense(x, name):
         return x @ weights[name + ".weight"].T + weights[name + ".bias"]
 
-    stage(report, "inference_tpu")
+    stage(report, "inference_" + platform_name)
     with jax.default_matmul_precision("highest"):
         x = weights["embeddings.word_embeddings.weight"][ids]
         x += weights["embeddings.token_type_embeddings.weight"][0]
@@ -175,7 +176,7 @@ def tpu(report):
         pooled = (x * mask[..., None]).sum(1) / mask.sum(1, keepdims=True)
         emb = pooled / jnp.linalg.norm(pooled, axis=-1, keepdims=True)
         scores = (emb[:3] @ emb[3:].T).block_until_ready()
-    check(emb.devices() == scores.devices() == {device}, "Expected embeddings and scores on TPU")
+    check(emb.devices() == scores.devices() == {device}, "Unexpected JAX device placement")
     report.update(device=str(device), platform=device.platform, embedding_shape=list(emb.shape))
     return np.asarray(scores).tolist()
 
@@ -200,7 +201,10 @@ def main():
                 report["versions"][name] = metadata.version(name)
             except metadata.PackageNotFoundError:
                 pass
-        scores = {"NvidiaTeslaT4": cuda, "TpuV5E8": tpu}[TARGET](report)
+        if TARGET == "NvidiaTeslaT4":
+            scores = cuda(report)
+        else:
+            scores = jax_encoder(report, {"TpuV5E8": "tpu", "None": "cpu"}[TARGET])
         stage(report, "validate")
         top = evaluate(scores)
         report.update(scores=scores, top=top)

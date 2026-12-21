@@ -41,8 +41,28 @@ class ExperimentTests(unittest.TestCase):
     def test_qwen_exact_answer(self):
         for answer in ["東京", "東京都。"]:
             self.assertTrue(qwen.correct(answer))
-        for answer in ["京都", "東京ではない", "東京都と京都", ""]:
+        for answer in ["京都", "東京ではない", "東京都と京都", "日本の首都は「東京」です。", ""]:
             self.assertFalse(qwen.correct(answer))
+
+    def test_progress_for_slow_weight_reads(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("builtins.print") as logged:
+            path = Path(folder) / "demo.safetensors"
+            data = b"w" * ((8 << 20) + 10)
+            path.write_bytes(data)
+            with mock.patch("time.monotonic", side_effect=[0, 16, 16, 17]):
+                self.assertEqual(qwen.file_digest(path), hashlib.sha256(data).hexdigest())
+            self.assertEqual(logged.call_count, 1)
+            self.assertIn(8 << 20, logged.call_args.args)
+
+    def test_jax_cpu_control_requires_explicit_selection(self):
+        for target, backend in [("TpuV5E8", "tpu"), ("None", "cpu")]:
+            with mock.patch.multiple(e5, RUN_ID="example-run", TARGET=target), \
+                    mock.patch.object(e5, "jax_encoder", side_effect=RuntimeError("no driver")) as run, \
+                    mock.patch("pathlib.Path.write_bytes") as write, mock.patch("builtins.print"):
+                e5.main()
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[1], backend)
+            self.assertIs(json.loads(write.call_args.args[0])["success"], False)
 
     def test_weight_shards_and_template(self):
         self.assertEqual(qwen.FILES.keys(), qwen.REVISIONS.keys())

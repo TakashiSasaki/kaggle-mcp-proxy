@@ -25,6 +25,13 @@ its caller. Keep it off public interfaces. Discover the catalog at the
 beginning of a session. If a client caches an older catalog, refresh it and
 check that the three tools below are actually available.
 
+For a custom MCP connection registered directly in ChatGPT, use **Refresh**
+on its detail page and inspect the changes in a new conversation. A shared
+workspace may require admin review. See [OpenAI's refresh procedure](https://developers.openai.com/plugins/deploy/connect-chatgpt)
+and [workspace tool settings](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
+Verify the actual names. Seeing older tools on a connection does not confirm
+that newer tools have been discovered or enabled there.
+
 1. Call `get_accelerator_quota` with `{"request":{}}`. Check used, reserved,
    total and reset. Allocation and parallel session limits are independent.
 2. Choose a non-secret `run_id` of 8–48 lowercase letters, digits and single
@@ -63,6 +70,7 @@ recovery on a different client connected to the same proxy.
 
 ```python
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -83,7 +91,7 @@ async def main():
 value = sum(x*x for x in range(5))
 data = json.dumps(dict(run_id={run_id!r}, value=value, success=value==30)).encode()
 pathlib.Path('/kaggle/working/result.json').write_bytes(data)
-print('RESULT', hashlib.sha256(data).hexdigest(), flush=True)
+print('RESULT', {run_id!r}, value==30, hashlib.sha256(data).hexdigest(), len(data), flush=True)
 """
             request = dict(run_id=run_id, owner="your-kaggle-user", code=code,
                            machine_shape="None", timeout_seconds=180)
@@ -93,10 +101,16 @@ print('RESULT', hashlib.sha256(data).hexdigest(), flush=True)
                 os.fsync(f.fileno())
             submitted = await client.call_tool("local_batch_submit", request)
             print(submitted.content[0].text)
-        run_id = json.loads(path.read_text())["run_id"]
+            if submitted.is_error:
+                return  # Inspect the receipt on the next read. Do not resubmit.
+        request = json.loads(path.read_text())
+        run_id = request["run_id"]
         found = await client.call_tool("local_batch_lookup", {"run_id": run_id})
         if found.is_error:
             raise RuntimeError(found.content[0].text)
+        receipt = found.structured_content["receipt"]
+        if receipt["source_sha256"] != hashlib.sha256(request["code"].encode()).hexdigest():
+            raise RuntimeError("Unexpected script in receipt")
         observation = found.structured_content["observation"]
         print(observation)
         if observation["metadata_verified"] and observation.get("scheduler_status") == "COMPLETE":
@@ -116,11 +130,38 @@ Run the example again after waiting to inspect the same receipt and collect
 the result. If the first process exited before sending, check for a receipt
 and review its saved request before deciding how to proceed.
 
+### Read-only handoff
+
+From this repository on the proxy host, another agent can check a run with
+the [example client](../examples/check_run.py). It uses MCP exclusively and
+performs one observation. It never starts a run, cancels it or prints logs.
+The first invocation of `uv` may download the pinned SDK.
+
+```sh
+uv run --script examples/check_run.py "$RUN_ID"
+uv run --script examples/check_run.py "$RUN_ID" --kernel "$OWNER/$SLUG/$VERSION"
+```
+
+The first command checks the saved receipt. Use the second when there is
+no receipt, such as a run submitted with `save_notebook`. It reports
+`metadata_verified: null`. The client checks the run ID and uses a digest
+from the examples' `RESULT <id> <True|False> <sha256> <bytes>` log line.
+For other scripts pass `--sha256 DIGEST`. Use `--show-report` to include the
+untrusted report. The log and output are produced by the same script.
+Check the computation and model independently.
+
+| Exit code | Interpretation |
+| --- | --- |
+| 0 | Terminal COMPLETE with matching evidence and a true report verdict. Inspect hardware and task-specific checks. |
+| 1 | Worker error, acknowledged cancellation, or a false report verdict. |
+| 2 | Evidence unavailable or inconsistent, or a positive report needs receipt or metadata review. Inspect before taking action. |
+| 3 | A known nonterminal state. Check again later without submitting. |
+
 ### Model workloads
 
 | Script | machine_shape | model_sources entry |
 | --- | --- | --- |
-| [Multilingual E5 retrieval](../examples/e5_retrieval.py) | `NvidiaTeslaT4` or `TpuV5E8` | `dangkhoa2016/intfloat-multilingual-e5-small/transformers/default/1` |
+| [Multilingual E5 retrieval](../examples/e5_retrieval.py) | `NvidiaTeslaT4`, `TpuV5E8` or `None` | `dangkhoa2016/intfloat-multilingual-e5-small/transformers/default/1` |
 | [Qwen3 generation](../examples/qwen_generation.py) | `NvidiaTeslaT4` | `qwen-lm/qwen-3/transformers/0.6b/1` |
 | Same script with `MODEL_SIZE = "1.7B"` | `NvidiaTeslaT4` | `qwen-lm/qwen-3/transformers/1.7b/1` |
 
@@ -134,7 +175,9 @@ They save stage failures in the report, so always inspect `success`.
 E5 uses [the model card's query and passage format](https://huggingface.co/intfloat/multilingual-e5-small)
 with masked mean pooling and normalized dot products. The CUDA path uses
 Transformers. The JAX path implements only this pinned BERT encoder and uses
-one TPU device. The model, tokenizer and configuration are checked against
+one TPU device for `TpuV5E8`. A separate CPU control requires the explicit
+shape string `None` in both the script and request. No backend fallback is
+attempted. The model, tokenizer and configuration are checked against
 the reference hashes. The three expected passage indices are 2, 0, 1.
 
 The [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B/tree/6130ef31402718485ca4d80a6234f70d9a4cf362)
@@ -168,8 +211,13 @@ The default example checks the answer without context.
    conditions are no context, lowest score, then highest score. The
    script scores the trimmed answer against 東京 or 東京都 with optional
    Japanese full stop. `success` uses the highest-ranked condition in
-   paired mode and the baseline otherwise. A single question cannot
-   establish model quality. Earlier trials can include warm-up time.
+   paired mode and the baseline otherwise. `mentions_tokyo` checks for a
+   substring and cannot establish an answer's meaning. A single question
+   cannot establish model quality. Earlier trials can include warm-up time.
+
+The 1.7B trial spent about 183 seconds checking input files before loading
+the model. The example now logs byte counts during long reads. Account for
+input time and cold starts when choosing the runtime limit.
 
 ## Recovery boundaries
 
@@ -226,4 +274,7 @@ See [Kaggle CLI](https://github.com/Kaggle/kaggle-cli),
 [kernel commands](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md),
 [kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md),
 [version handling](https://github.com/Kaggle/kaggle-cli/pull/1201) and
-[Kaggle MCP](https://www.kaggle.com/docs/mcp).
+[Kaggle MCP](https://www.kaggle.com/docs/mcp). The official service runs
+at `https://www.kaggle.com/mcp`. The installed Python CLI 2.2.5 has no MCP
+server subcommand. The Go proxy uses the remote MCP server, the CLI,
+the Operations API and a private local ledger.
