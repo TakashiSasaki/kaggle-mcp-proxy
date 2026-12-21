@@ -68,6 +68,32 @@ If its catalog is still stale, try a fresh conversation. This procedure
 required no cache deletion or tunnel restart. The effect of `forceRefetch`
 alone without a prior cloud refresh was not tested.
 
+### Choosing compute
+
+From 0.2.4, handshake instructions summarize hardware selection. The
+`tools/list` descriptions include the same decisions where agents act on
+them. Look for `[Kaggle MCP bridge]` after the original description of
+`get_accelerator_quota`, `save_notebook`, `create_notebook_session`,
+`get_notebook_info` and `get_notebook_session_status`. Inspect the
+`machine_shape` description on `local_batch_submit`. A tool count alone
+cannot distinguish this update from the previous release. The guidance
+changes no scheduling, authorization, tool names or argument validation.
+
+- Honor any requested hardware. For compatible small checks and aggregation
+  use CPU only with `machine_shape: "None"`. Three trials exposed four
+  logical CPUs and a 30 GiB memory cap. Measure the actual worker.
+- Use `NvidiaTeslaT4` for CUDA. For TPU-compatible code such as JAX/XLA,
+  `TpuV5E8` can involve a long wait. In the [observed runs](agent-readiness-ja.md)
+  T4 started sooner and one TPU request took over 12 hours to reach script
+  startup. Either can queue for hours. These observations do not predict
+  a given job's wait.
+- Check account quota and any outstanding work first. A free concurrency
+  slot, a weekly time budget and an available worker are separate conditions.
+  See [Kaggle notebook limits](https://www.kaggle.com/docs/notebooks) and
+  [Kaggle's queue update](https://www.kaggle.com/discussions/product-feedback/766456).
+  A wait alone is insufficient reason to cancel, switch hardware or submit
+  another job. Agree on a separate waiting deadline when timing matters.
+
 ### Submitting and checking a run
 
 1. Call `get_accelerator_quota` with `{"request":{}}`. Check used, reserved,

@@ -596,7 +596,8 @@ func TestUpstreamProxyBehaviorComprehensive(t *testing.T) {
 	var listResp struct {
 		Result struct {
 			Tools []struct {
-				Name string `json:"name"`
+				Name        string `json:"name"`
+				Description string `json:"description"`
 			} `json:"tools"`
 		} `json:"result"`
 	}
@@ -606,6 +607,9 @@ func TestUpstreamProxyBehaviorComprehensive(t *testing.T) {
 	names := map[string]bool{}
 	for _, tool := range listResp.Result.Tools {
 		names[tool.Name] = true
+		if tool.Name == "get_notebook_session_status" {
+			requireGuidance(t, tool.Description, "[Kaggle MCP bridge]", "QUEUED", "local_kernel_status")
+		}
 	}
 	for _, want := range []string{"get_notebook_session_status", "local_kernel_logs", "local_kernel_status", "local_kernel_delete"} {
 		if !names[want] {

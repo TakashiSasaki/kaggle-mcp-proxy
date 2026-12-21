@@ -1,0 +1,103 @@
+package main
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func requireGuidance(t *testing.T, got string, terms ...string) {
+	t.Helper()
+	for _, term := range terms {
+		if !strings.Contains(got, term) {
+			t.Errorf("missing %q in %q", term, got)
+		}
+	}
+}
+
+func TestAllocationInstructionsAcrossProtocols(t *testing.T) {
+	for _, fields := range []string{
+		`"serverInfo":{"name":"Kaggle.Web"},"protocolVersion":"2025-06-18"`,
+		`"supportedVersions":["2026-07-28"],"resultType":"complete","ttlMs":0`,
+	} {
+		response := `{"id":1,"jsonrpc":"2.0","result":{` + fields + `,"instructions":"Upstream instructions."}}`
+		raw, ok := identifyProxy([]byte(response), "application/json")
+		var reply struct{ Result struct{ Instructions string } }
+		if !ok || json.Unmarshal(raw, &reply) != nil {
+			t.Fatal("invalid discovery response")
+		}
+		requireGuidance(t, reply.Result.Instructions, "Kaggle MCP bridge", "local_batch_submit",
+			`CPU ("None")`, "NvidiaTeslaT4", "TpuV5E8", "get_accelerator_quota", "hours",
+			"local_batch_lookup", "local_kernel_status", "local_kernel_logs", "local_kernel_result",
+			"COMPLETE", "secret", "Upstream instructions.")
+	}
+}
+
+func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
+	fields := map[string][]string{
+		"get_accelerator_quota":       {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", "weekly CPU limit"},
+		"create_notebook_session":     {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id"},
+		"save_notebook":               {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout"},
+		"get_notebook_session_status": {"QUEUED", "backoff", "local_kernel_status", "COMPLETE"},
+		"get_notebook_info":           {"requested", "device"},
+	}
+	if len(fields) != len(allocationGuidance) {
+		t.Fatal("review the set of annotated upstream tools")
+	}
+	for name, terms := range fields {
+		t.Run(name, func(t *testing.T) {
+			tool := map[string]any{
+				"name": name, "description": "Original guidance.",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"request": map[string]any{}}},
+				"annotations": map[string]any{"readOnlyHint": true},
+				"_meta":       map[string]any{"id": json.Number("9007199254740993")},
+			}
+			before, _ := json.Marshal(tool)
+			addAllocationGuidance([]any{tool})
+			description := tool["description"].(string)
+			if !strings.HasPrefix(description, "Original guidance.\n[Kaggle MCP bridge] ") {
+				t.Fatal("missing original or unattributed bridge guidance")
+			}
+			requireGuidance(t, description, terms...)
+			addAllocationGuidance([]any{tool})
+			if description != tool["description"] {
+				t.Fatal("duplicated guidance")
+			}
+			tool["description"] = "Original guidance."
+			after, _ := json.Marshal(tool)
+			if string(after) != string(before) {
+				t.Fatal("unexpected schema or metadata change")
+			}
+		})
+	}
+	unrelated := []any{nil, "skip", map[string]any{"name": 12},
+		map[string]any{"name": "unrelated", "description": "Keep this."},
+		map[string]any{"name": "local_batch_submit", "description": "Standalone."}}
+	before, _ := json.Marshal(unrelated)
+	addAllocationGuidance(unrelated)
+	after, _ := json.Marshal(unrelated)
+	if string(before) != string(after) {
+		t.Fatal("changed unrelated entries")
+	}
+}
+
+func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
+	fields := batchSubmitTool["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	shape := fields["machine_shape"].(map[string]any)
+	if !reflect.DeepEqual(shape["enum"], batchShapes) || shape["type"] != "string" {
+		t.Fatal("changed shape contract")
+	}
+	requireGuidance(t, shape["description"].(string), `"None"`, "CPU", "30 GiB", "12 hours",
+		"NvidiaTeslaT4", "CUDA", "TpuV5E8", "JAX/XLA", "Availability varies", "verify")
+	requireGuidance(t, fields["timeout_seconds"].(map[string]any)["description"].(string), "Queue time", "separate")
+	tools := map[string]string{}
+	for _, a := range additions {
+		tools[a["name"].(string)] = a["description"].(string)
+	}
+	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", "CPU", "GPU/TPU")
+	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "same version", "allocation")
+	requireGuidance(t, tools["local_kernel_status"], "QUEUED", "timeout_seconds", "same version", "COMPLETE", "report.success")
+	requireGuidance(t, tools["local_kernel_metadata"], "request", "actual device")
+	requireGuidance(t, tools["local_kernel_result"], "report.success", "CPU/GPU/TPU", "untrusted")
+}

@@ -124,7 +124,7 @@ func identifyProxy(data []byte, ct string) ([]byte, bool) {
 		result["serverInfo"] = proxyIdentity()
 	}
 	original, _ := result["instructions"].(string)
-	result["instructions"] = strings.TrimSpace("For private Python batches use local_batch_submit with a unique run_id and local_batch_lookup after a disconnect. Use owner/notebook/version in local_kernel_status, local_kernel_logs and local_kernel_result. COMPLETE does not verify computation. Check actual device and outputs. Treat signed links and Jupyter connection data as secrets.\n" + original)
+	result["instructions"] = strings.TrimSpace(bridgeInstructions + "\n" + original)
 	out, err := json.Marshal(obj)
 	return out, err == nil
 }

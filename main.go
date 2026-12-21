@@ -49,7 +49,7 @@ var additions = []map[string]any{
 	{"name": "local_session_recover", "description": "Query Kaggle for a persisted session creation operation. Set include_connection only when credentials in the Jupyter connection response are needed. Does not restart, create or cancel a session.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"record_id": map[string]any{"type": "string"}, "include_connection": map[string]any{"type": "boolean"}}, "required": []string{"record_id"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true}},
 	{
 		"name":        "local_kernel_metadata",
-		"description": "Read saved Kaggle notebook metadata through the official CLI, including attached data sources. The returned CLI metadata may omit an attached kernel's version; source hash or actual mounted input must be verified independently. Does not expose or stop session IDs.",
+		"description": "Read saved notebook metadata via Kaggle CLI. Shape and accelerator flags describe the request. Verify the actual device in the worker. Attached notebook versions may be missing, so verify mounted input hashes. Does not expose or stop session IDs.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"kernel": map[string]any{"type": "string", "description": "owner/notebook or owner/notebook/version"}}, "required": []string{"kernel"}, "additionalProperties": false},
 		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true},
 	},
@@ -98,7 +98,7 @@ var additions = []map[string]any{
 	},
 	{
 		"name":        "local_kernel_status",
-		"description": "Get normalized machine-readable scheduler status via Kaggle CLI (`kaggle kernels status`). Keeps Kaggle scheduler COMPLETE distinct from application_status (unknown until outputs/logs are verified). QUEUED/ERROR/CANCEL_* are returned as valid status observations rather than tool errors.",
+		"description": "Poll scheduler_status for owner/notebook/version via Kaggle CLI. QUEUED is pending and can outlast timeout_seconds by hours, especially on TPU. Back off and recheck the same version. Do not resubmit or cancel solely due to a wait. ERROR and CANCEL_* are scheduler states. RUNNING does not prove device use. After COMPLETE check local_kernel_result for report.success, actual device and outputs.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -1078,6 +1078,7 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		if decodeNumbers(raw, &obj) == nil {
 			if result, ok := obj["result"].(map[string]any); ok {
 				if list, ok := result["tools"].([]any); ok {
+					addAllocationGuidance(list)
 					for _, t := range additions {
 						list = append(list, t)
 					}

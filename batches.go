@@ -22,15 +22,15 @@ var (
 	runIDSchema     = map[string]any{"type": "string", "description": "Unique non-secret experiment ID chosen before sending. Include it in result.json as run_id. Reuse it only to recover this submission.", "pattern": runIDPattern.String(), "minLength": 8, "maxLength": 48}
 	batchSubmitTool = map[string]any{
 		"name":        "local_batch_submit",
-		"description": "Create a NEW private Kaggle Python script and run it once. Consumes compute. Persist your run_id and exact arguments first. The same run_id cannot dispatch twice through this proxy while its ledger is retained. Use local_batch_lookup after uncertainty. No automatic retry. Internet off by default.",
+		"description": `Create and run one new private Python script. Internet off by default. Use CPU ("None") for compatible checks. Check get_accelerator_quota before GPU/TPU. Both can queue for hours. Persist the unique run_id and exact arguments first. With the same ledger a repeated ID cannot dispatch twice. No automatic retry. After uncertainty use local_batch_lookup. Never switch a pending job to another device without authorization.`,
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id", "owner", "code", "machine_shape", "timeout_seconds"},
 			"properties": map[string]any{
 				"run_id":          runIDSchema,
 				"owner":           map[string]any{"type": "string", "description": "Authenticated Kaggle username. The proxy generates a fresh notebook slug.", "pattern": ownerPattern.String()},
 				"code":            map[string]any{"type": "string", "description": "Literal Python source, including real newlines. Write a small result.json with run_id and success in /kaggle/working. No credentials.", "minLength": 1},
-				"machine_shape":   map[string]any{"type": "string", "description": "None for CPU. Allocation is not guaranteed. Verify the device in your script.", "enum": batchShapes},
-				"timeout_seconds": map[string]any{"type": "integer", "description": "Kaggle session runtime limit in seconds. Queue time is separate.", "minimum": 1, "maximum": 2147483647},
+				"machine_shape":   map[string]any{"type": "string", "description": `Use the string "None" for free CPU only (4 logical CPUs and 30 GiB RAM observed, up to 12 hours per session, separate from GPU/TPU time). Choose NvidiaTeslaT4 for CUDA. If either accelerator works and startup matters, T4 started sooner in local trials. Use TpuV5E8 for TPU-compatible code such as JAX/XLA when a long wait is acceptable. TPU waits here have exceeded 12 hours. Availability varies. Respect the requested device and verify it at runtime.`, "enum": batchShapes},
+				"timeout_seconds": map[string]any{"type": "integer", "description": "Requested runtime in seconds including setup and model loading. Queue time is separate and may be much longer. Set a separate deadline for checking a pending job.", "minimum": 1, "maximum": 2147483647},
 				"enable_internet": map[string]any{"type": "boolean", "description": "Allow the notebook to access the internet (default false)."},
 				"model_sources":   map[string]any{"type": "array", "description": "Versioned owner/model/framework/variation/version references.", "items": map[string]any{"type": "string", "pattern": modelPattern.String()}},
 				"dataset_sources": map[string]any{"type": "array", "description": "Kaggle owner/dataset references.", "items": map[string]any{"type": "string"}},
@@ -41,7 +41,7 @@ var (
 	}
 	batchLookupTool = map[string]any{
 		"name":        "local_batch_lookup",
-		"description": "Recover a local_batch_submit receipt by run_id, including ambiguous attempts. Check the saved source, inputs and settings against Kaggle and query the version's CLI status. If Kaggle omits notebook input versions, verify mounted hashes. Never submits or cancels.",
+		"description": "Recover a local_batch_submit receipt by run_id, including ambiguous attempts. Check saved source, inputs, settings and scheduler_status. A submitted receipt does not confirm allocation. For QUEUED poll the same version with local_kernel_status. If input versions are missing verify mounted hashes. Never submits or cancels.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id"},
 			"properties": map[string]any{"run_id": runIDSchema, "refresh": map[string]any{"type": "boolean", "description": "Check Kaggle now (default true). False only reads the local record."}},
