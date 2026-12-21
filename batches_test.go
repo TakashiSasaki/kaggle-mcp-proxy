@@ -216,6 +216,9 @@ func TestBatchFailuresBlockRepeat(t *testing.T) {
 				if !env.Result.IsError || strings.Contains(w.Body.String(), "sensitive URL") {
 					t.Fatalf("unhandled %s: %s", scenario, w.Body.String())
 				}
+				if string(env.Result.StructuredContent) != env.Result.Content[0].Text {
+					t.Fatalf("lost structured receipt for %s", scenario)
+				}
 				if scenario == "ledger_lost" {
 					if i == 0 && !strings.Contains(w.Body.String(), "receipt_not_persisted") {
 						t.Error("missing receipt warning")
@@ -268,6 +271,30 @@ func TestBatchValidationAndCorruptState(t *testing.T) {
 		raw, err := os.ReadFile(path)
 		if err != nil || string(raw) != corrupt || !env.Result.IsError {
 			t.Error("corrupt ledger overwritten")
+		}
+	}
+}
+
+func TestStructuredToolFailures(t *testing.T) {
+	s := proxyForTest(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected network request")
+		return nil, errors.New("unexpected")
+	})
+	for _, tc := range []struct {
+		tool string
+		args map[string]string
+		kind string
+	}{
+		{"local_batch_lookup", map[string]string{"run_id": "missing-test"}, "run_id_not_found"},
+		{"local_kernel_result", map[string]string{"kernel": "missing/version"}, "invalid_argument"},
+		{"local_batch_submit", map[string]string{"run_id": "too"}, "invalid_argument"},
+		{"local_kernel_status", map[string]string{"kernel": "invalid"}, "invalid_argument"},
+	} {
+		_, env := callMCP(t, s, mcpBody(tc.tool, tc.args))
+		r := env.Result
+		if r == nil || !r.IsError || len(r.Content) != 1 || string(r.StructuredContent) != r.Content[0].Text ||
+			!strings.Contains(r.Content[0].Text, `"error_kind":"`+tc.kind+`"`) {
+			t.Errorf("%s missing structured failure: %+v", tc.tool, r)
 		}
 	}
 }

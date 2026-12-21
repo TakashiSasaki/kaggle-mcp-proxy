@@ -32,6 +32,33 @@ and [workspace tool settings](https://help.openai.com/en/articles/12584461-conne
 Verify the actual names. Seeing older tools on a connection does not confirm
 that newer tools have been discovered or enabled there.
 
+### Refreshing the Codex app catalog
+
+On 2026-12-21, a new Codex CLI 0.179.0 app-server process still saw 83
+Kaggle tools after the owner refreshed the ChatGPT connection. A cached
+catalog predated the deployment. In an authenticated `codex app-server
+--stdio` session, after the usual `initialize` and `initialized` handshake,
+send each [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+request on one line. Wait for the first response before querying the tools.
+
+```jsonl
+{"method":"app/list","id":2,"params":{"limit":100,"forceRefetch":true}}
+{"method":"mcpServerStatus/list","id":3,"params":{"serverName":"codex_apps","detail":"toolsAndAuthOnly"}}
+```
+
+Omit the old `threadId` to avoid reusing its connection. Follow any
+`nextCursor`. Inspect only the target app's tool names and avoid logging
+unrelated app metadata. The second request and a fresh ephemeral thread
+each reported 86 Kaggle tools. Calls to `local_batch_lookup` and
+`local_kernel_result` matched three saved runs. A new CPU run through
+`local_batch_submit` combined four existing outputs. A separate thread
+recovered that run by ID and verified its result. The existing conversation
+still exposed 83 tools. Start a new conversation and test a read there.
+This procedure required no cache deletion or tunnel restart. The effect
+of `forceRefetch` alone without a prior cloud refresh was not tested.
+
+### Submitting and checking a run
+
 1. Call `get_accelerator_quota` with `{"request":{}}`. Check used, reserved,
    total and reset. Allocation and parallel session limits are independent.
 2. Choose a non-secret `run_id` of 8–48 lowercase letters, digits and single
@@ -59,6 +86,13 @@ that newer tools have been discovered or enabled there.
    log or independently trusted manifest. Inspect `report.success`, the
    reported devices, results, and the scheduler separately. Recheck quota
    when finished. An accelerator name in a request does not establish usage.
+
+On a tool error, check `isError` first. Local tool errors include a JSON
+object in `content[0].text`. The proxy also sends that object in
+`structuredContent` from 0.2.2. A connector may provide a generic
+`error_code`. If the structured data lacks `error_kind` or a receipt,
+inspect the JSON text before making a retry decision. The absence of a
+record alone cannot establish that a previous job never ran.
 
 ### Runnable example
 

@@ -325,17 +325,18 @@ func replyJSON(w http.ResponseWriter, id json.RawMessage, payload any, fail bool
 	w.Header().Set("Content-Type", "application/json")
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		raw = []byte(fmt.Sprintf(`{"error":%q}`, err.Error()))
+		raw = []byte(`{"error":"Unable to encode the tool response","error_kind":"encoding_error"}`)
 		fail = true
 	}
+	// A connector can supply its own generic error_code when the structured
+	// object is absent. Preserve the exact domain error and any receipt for
+	// clients reading either representation.
 	res := map[string]any{
-		"content": []any{map[string]any{"type": "text", "text": string(raw)}},
-		"isError": fail,
+		"content":           []any{map[string]any{"type": "text", "text": string(raw)}},
+		"structuredContent": json.RawMessage(raw),
+		"isError":           fail,
 	}
 	stampResult(res)
-	if !fail {
-		res["structuredContent"] = payload
-	}
 	respID := id
 	if len(bytes.TrimSpace(respID)) == 0 {
 		respID = json.RawMessage("null")
