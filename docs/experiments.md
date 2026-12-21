@@ -52,10 +52,18 @@ unrelated app metadata. The second request and a fresh ephemeral thread
 each reported 86 Kaggle tools. Calls to `local_batch_lookup` and
 `local_kernel_result` matched three saved runs. A new CPU run through
 `local_batch_submit` combined four existing outputs. A separate thread
-recovered that run by ID and verified its result. The existing conversation
-still exposed 83 tools. Start a new conversation and test a read there.
-This procedure required no cache deletion or tunnel restart. The effect
-of `forceRefetch` alone without a prior cloud refresh was not tested.
+recovered that run by ID and verified its result.
+
+The original conversation still exposed 83 tools at 00:51 UTC. At 02:52 UTC
+the same conversation exposed 86 tools and both new read tools worked
+against two saved runs. Sending the exact arguments of a completed CPU
+test to `local_batch_submit` from that conversation then returned
+`replayed: true`, the original receipt and an unchanged ledger digest.
+The exact transition time and trigger are unknown.
+Check the tool names and test a read in the conversation you plan to use.
+If its catalog is still stale, try a fresh conversation. This procedure
+required no cache deletion or tunnel restart. The effect of `forceRefetch`
+alone without a prior cloud refresh was not tested.
 
 ### Submitting and checking a run
 
