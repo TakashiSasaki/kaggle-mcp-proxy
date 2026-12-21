@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 URL = "http://127.0.0.1:8791/mcp"
@@ -18,6 +19,37 @@ VERSION = re.compile(r"[\w-]+/[\w-]+/[1-9][0-9]*", re.ASCII)
 
 class Inconclusive(Exception):
     pass
+
+
+def timestamp(value):
+    """Accept an explicit timezone and never echo arbitrary text from a worker."""
+    if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", value):
+        return None
+    try:
+        return datetime.fromisoformat(value).astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        return None
+
+
+def timing(status, observed, acknowledged=None, source=None, started=None):
+    """Describe two observable intervals. Neither establishes an allocation time."""
+    result = {"observed_at": observed.isoformat()}
+    start = timestamp(started)
+    if start is not None:
+        result["script_started_at"] = start.isoformat()
+    ack = timestamp(acknowledged)
+    if ack is None:
+        return result
+    result.update(acknowledged_at=ack.isoformat(), acknowledgement_source=source)
+    if ack > observed or (start is not None and not ack <= start <= observed):
+        result["clock_order_inconsistent"] = True
+    elif status == "QUEUED":
+        result["seconds_at_queued_observation"] = round((observed - ack).total_seconds(), 3)
+    elif start is not None:
+        result["seconds_to_script_start"] = round((start - ack).total_seconds(), 3)
+    return result
 
 
 def logged_digest(run_id, logs):
@@ -74,8 +106,14 @@ def check_inputs(report, paths, unversioned):
             raise Inconclusive("Reported input path, run ID, digest or verdict differs from its record.")
 
 
-async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, input_records=None):
+async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, input_records=None,
+                  acknowledged_at=None, source_sha256=None):
     detail = {"run_id": run_id}
+    if acknowledged_at is not None and (kernel is None or timestamp(acknowledged_at) is None):
+        raise Inconclusive("Supply --acknowledged-at only with --kernel and an ISO time with timezone.")
+    if source_sha256 is not None and (kernel is not None or not re.fullmatch("[0-9a-fA-F]{64}", source_sha256)):
+        raise Inconclusive("Use --source-sha256 with a receipt and the SHA-256 of the saved script.")
+    ack_source = "caller"
     if kernel is None:
         result = await call("local_batch_lookup", run_id=run_id)
         obs = result["observation"]
@@ -84,16 +122,24 @@ async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, inp
             raise Inconclusive("Cannot match the saved source to this run.")
         kernel = obs["kernel"]
         rec = result["receipt"]
+        if source_sha256 is not None:
+            if rec.get("source_sha256") != source_sha256.lower():
+                raise Inconclusive("Script hash differs from the receipt.")
+            detail["source_sha256_checked"] = True
         if kernel != f"{rec['notebook']}/{rec.get('version_number', 1)}":
             raise Inconclusive("Version differs from the receipt.")
-        detail["metadata_verified"] = obs.get("metadata_verified") is True
+        detail["metadata_verified"] = (obs.get("metadata_verified") is True
+                                       and obs.get("settings_match") is True)
         if not detail["metadata_verified"]:
             detail["review"] = obs.get("uncertainty")
             detail["unversioned_inputs"] = obs.get("kernel_sources_without_version", [])
             if obs.get("inputs_match_without_kernel_versions") is True:
                 detail["inputs_match_without_kernel_versions"] = True
-        if result["receipt"]["state"] != "submitted":
-            detail["submission_state"] = result["receipt"]["state"]
+        if rec["state"] != "submitted":
+            detail["submission_state"] = rec["state"]
+        else:
+            acknowledged_at = rec.get("updated_at")
+            ack_source = "receipt"
     else:
         if not VERSION.fullmatch(kernel):
             raise Inconclusive("Expected owner/notebook/version.")
@@ -102,7 +148,9 @@ async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, inp
     if obs.get("kernel") != kernel or not VERSION.fullmatch(kernel):
         raise Inconclusive("Expected an exact notebook version.")
     status = obs.get("scheduler_status")
-    detail.update(kernel=kernel, scheduler_status=status)
+    observed = datetime.now(timezone.utc)
+    detail.update(kernel=kernel, scheduler_status=status,
+                  timing=timing(status, observed, acknowledged_at, ack_source))
     if status in PENDING:
         return 3, detail
     if status in {"ERROR", "CANCEL_ACKNOWLEDGED"}:
@@ -112,6 +160,8 @@ async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, inp
     from_log = sha256 is None
     if from_log:
         logs = await call("local_kernel_logs", kernel=kernel, mode="persisted", max_bytes=32768)
+        if logs.get("kernel") != kernel:
+            raise Inconclusive("Log version differs from the requested version.")
         log_success, sha256, size = logged_digest(run_id, logs["logs"])
     output = await call("local_kernel_result", kernel=kernel, expected_run_id=run_id,
                         expected_sha256=sha256)
@@ -124,7 +174,8 @@ async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, inp
     if from_log and (log_success != success or size != output["bytes"]):
         raise Inconclusive("Log verdict or size differs from the report.")
     detail.update(sha256=output["sha256"], digest_source="log" if from_log else "caller",
-                  report_success=success, device=report.get("device"))
+                  report_success=success, device=report.get("device"),
+                  timing=timing(status, observed, acknowledged_at, ack_source, report.get("started")))
     if input_records:
         try:
             check_inputs(report, input_records, obs.get("kernel_sources_without_version", []))
@@ -167,6 +218,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", help="The run_id embedded in result.json")
     parser.add_argument("--kernel", help="Explicit owner/slug/version for jobs without a receipt")
+    parser.add_argument("--acknowledged-at", help="With --kernel, the saved acknowledgement time in ISO 8601 with timezone")
+    parser.add_argument("--source-sha256", help="Expected script digest from prepare_request.py, checked against the receipt")
     parser.add_argument("--sha256", help="File digest if the log lacks the example RESULT line")
     parser.add_argument("--input-record", action="append", dest="input_records", metavar="FILE",
                         help="Compare a saved check_run.py summary with a reported input. Repeat for each input.")

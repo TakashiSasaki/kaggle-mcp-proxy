@@ -187,6 +187,9 @@ The first invocation of `uv` may download the pinned SDK.
 ```sh
 uv run --script examples/check_run.py "$RUN_ID"
 uv run --script examples/check_run.py "$RUN_ID" --kernel "$OWNER/$SLUG/$VERSION"
+uv run --script examples/check_run.py "$RUN_ID" --source-sha256 "$SCRIPT_DIGEST"
+uv run --script examples/check_run.py "$RUN_ID" --kernel "$OWNER/$SLUG/$VERSION" \
+  --acknowledged-at "$SAVED_UTC_TIME"
 ```
 
 The first command checks the saved receipt. Use the second when there is
@@ -196,6 +199,24 @@ from the examples' `RESULT <id> <True|False> <sha256> <bytes>` log line.
 For other scripts pass `--sha256 DIGEST`. Use `--show-report` to include the
 untrusted report. The log and output are produced by the same script.
 Check the computation and model independently.
+
+The third command also checks the expected **script** digest against the
+receipt. The proxy separately compares the receipt with Kaggle's saved
+script. Use `--sha256` for the **result file** digest. The last command is
+for a version submitted directly to Kaggle without a local receipt. Only
+pass a saved acknowledgement time with a timezone (e.g. `2026-12-20T23:48:24Z`).
+The client never substitutes a request intent or `last_run_time` for that time.
+
+Save the JSON from each read separately to compare queue observations.
+The `timing` object distinguishes the client clock (`observed_at`), the
+acknowledgement (`acknowledged_at` from a submitted receipt or the caller)
+and the worker's reported `script_started_at`. For `QUEUED`,
+`seconds_at_queued_observation` gives the age at that read. A verified
+result with a valid `started` timestamp can yield `seconds_to_script_start`.
+Neither number measures VM allocation time. Clocks can differ, worker
+timestamps can have one-second resolution, and startup includes other work.
+An inverted time order produces `clock_order_inconsistent` and no duration.
+The client performs a single check and never schedules another.
 
 | Exit code | Interpretation |
 | --- | --- |
@@ -218,8 +239,8 @@ python3 -B examples/prepare_request.py e5-cpu --owner "$OWNER" \
 It prints the SHA-256 of the code and `submitted: false`. It makes no network
 calls, creates a file with mode 0600 and refuses to overwrite it. Review the
 request, check quota and send that JSON object once. Follow the
-[handoff procedure](#read-only-handoff) for subsequent reads. Compare the
-saved code digest with the receipt before relying on a result.
+[handoff procedure](#read-only-handoff) for subsequent reads. Use the
+printed `source_sha256` with `--source-sha256` to check the receipt.
 
 | Workload | Machine | Requested runtime | Inputs |
 | --- | --- | ---: | --- |

@@ -1,9 +1,10 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
-from check_run import Inconclusive, inspect, logged_digest
+from check_run import Inconclusive, inspect, logged_digest, timing
 
 
 class CheckRunTests(unittest.IsolatedAsyncioTestCase):
@@ -11,6 +12,7 @@ class CheckRunTests(unittest.IsolatedAsyncioTestCase):
         self.seen = []
         self.digest = "c" * 64
         self.kernel = "owner/experiment/1"
+        self.log_kernel = self.kernel
         self.obs = dict(kernel=self.kernel, source_match=True, settings_match=True, metadata_verified=True,
                         scheduler_status="COMPLETE", terminal=True)
         self.receipt = dict(run_id="job-2026", state="submitted", notebook="owner/experiment", version_number=1)
@@ -27,7 +29,7 @@ class CheckRunTests(unittest.IsolatedAsyncioTestCase):
             return self.obs
         if name == "local_kernel_logs":
             self.assertEqual(args["mode"], "persisted")
-            return dict(logs=self.logs)
+            return dict(kernel=self.log_kernel, logs=self.logs)
         if name == "local_kernel_result":
             self.assertEqual(args["expected_run_id"], "job-2026")
             self.assertEqual(args["expected_sha256"], self.digest)
@@ -63,6 +65,73 @@ class CheckRunTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Inconclusive):
             await inspect(self.read, "job-2026")
         self.assertEqual(self.seen, ["local_batch_lookup"])
+
+    async def test_reject_another_log_version_before_reading_result(self):
+        self.log_kernel = "owner/experiment/2"
+        with self.assertRaisesRegex(Inconclusive, "Log version"):
+            await inspect(self.read, "job-2026")
+        self.assertEqual(self.seen, ["local_batch_lookup", "local_kernel_logs"])
+
+    async def test_script_hash_is_separate_from_result_hash(self):
+        self.receipt["source_sha256"] = "b" * 64
+        with self.assertRaisesRegex(Inconclusive, "Script hash"):
+            await inspect(self.read, "job-2026", source_sha256=self.digest)
+        self.assertEqual(self.seen, ["local_batch_lookup"])
+        self.obs.update(settings_match=False)
+        code, data = await inspect(self.read, "job-2026", source_sha256="B" * 64)
+        self.assertEqual(code, 2)
+        self.assertTrue(data["source_sha256_checked"])
+        self.assertFalse(data["metadata_verified"])
+
+    def test_observed_queued_and_script_start_are_different_measurements(self):
+        ack = "2025-12-21T08:48:24+09:00"
+        now = datetime(2025, 12, 21, 3, 58, 41, tzinfo=timezone.utc)
+        q = timing("QUEUED", now, ack, "caller")
+        self.assertEqual(q["seconds_at_queued_observation"], 15017)
+        self.assertNotIn("seconds_to_script_start", q)
+        for state in ("RUNNING", "ERROR", "COMPLETE", "CANCEL_REQUESTED"):
+            data = timing(state, now, ack, "caller")
+            self.assertNotIn("seconds_to_script_start", data)
+            self.assertNotIn("seconds_at_queued_observation", data)
+        data = timing("COMPLETE", now, ack, "caller", "2025-12-20T23:48:27.250Z")
+        self.assertEqual(data["seconds_to_script_start"], 3.25)
+        self.assertNotIn("seconds_at_queued_observation", data)
+
+    async def test_receipt_or_caller_timing_and_no_inference_from_an_intent(self):
+        ack = "2020-12-20T23:48:24.283123456Z"
+        self.receipt.update(updated_at=ack)
+        self.output["report"]["started"] = "2020-12-20T23:48:27Z"
+        for args, source in [({}, "receipt"), (dict(kernel=self.kernel, acknowledged_at=ack), "caller")]:
+            code, data = await inspect(self.read, "job-2026", **args)
+            self.assertEqual(code, 0)
+            self.assertEqual(data["timing"]["acknowledgement_source"], source)
+            self.assertEqual(data["timing"]["seconds_to_script_start"], 2.717)
+        self.receipt["state"] = "outcome_unknown"
+        code, data = await inspect(self.read, "job-2026")
+        self.assertEqual(code, 2)
+        self.assertNotIn("acknowledged_at", data["timing"])
+        self.assertNotIn("seconds_to_script_start", data["timing"])
+
+    def test_invalid_or_reversed_times_never_imply_a_duration(self):
+        now = datetime(2025, 12, 31, tzinfo=timezone.utc)
+        ack = "2025-12-21T23:48:24Z"
+        for started in ["2025-12-20T16:00:00Z", "2026-01-01T00:00:00Z"]:
+            result = timing("COMPLETE", now, ack, "caller", started)
+            self.assertTrue(result["clock_order_inconsistent"])
+            self.assertNotIn("seconds_to_script_start", result)
+        for invalid in [None, 42, {}, "secret", "2025-02-30T12:14:21Z", "2025-12-21T23:48:24",
+                        "2025-12-21T23:48:24+00:60", "2025-12-21T23:48:24+25:00"]:
+            result = timing("COMPLETE", now, ack, "caller", invalid)
+            self.assertNotIn("script_started_at", result)
+            self.assertNotIn("seconds_to_script_start", result)
+
+    async def test_invalid_request_checks_do_not_contact_the_server(self):
+        ack = "2025-01-01T00:00:00Z"
+        for args in [dict(acknowledged_at=ack), dict(acknowledged_at="yesterday", kernel=self.kernel),
+                     dict(source_sha256="bad"), dict(source_sha256="a"*64, kernel=self.kernel)]:
+            with self.assertRaises(Inconclusive):
+                await inspect(self.read, "job-2026", **args)
+        self.assertEqual(self.seen, [])
 
     async def test_no_false_positive_on_verdict_or_metadata(self):
         self.obs["source_match"] = False
