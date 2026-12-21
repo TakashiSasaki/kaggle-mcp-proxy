@@ -204,6 +204,47 @@ Check the computation and model independently.
 | 2 | Evidence unavailable or inconsistent, or a positive report needs receipt or metadata review. Inspect before taking action. |
 | 3 | A known nonterminal state. Check again later without submitting. |
 
+### Prepare a private request offline
+
+The [request builder](../examples/prepare_request.py) produces the flat
+arguments for `local_batch_submit` using the Python standard library. Run it
+from the repository root with a fresh ID and an existing private directory.
+
+```sh
+python3 -B examples/prepare_request.py e5-cpu --owner "$OWNER" \
+  --run-id "$RUN_ID" --output "$RUN_DIR/request.json"
+```
+
+It prints the SHA-256 of the code and `submitted: false`. It makes no network
+calls, creates a file with mode 0600 and refuses to overwrite it. Review the
+request, check quota and send that JSON object once. Follow the
+[handoff procedure](#read-only-handoff) for subsequent reads. Compare the
+saved code digest with the receipt before relying on a result.
+
+| Workload | Machine | Requested runtime | Inputs |
+| --- | --- | ---: | --- |
+| `cpu-profile` | CPU | 180 s | None |
+| `e5-cpu`, `e5-t4`, `e5-tpu` | CPU, T4 or TPU v5e-8 | 300 s | Multilingual E5 small |
+| `qwen-0.6b`, `qwen-1.7b` | T4 | 300 s | Selected Qwen3 model, no E5 input |
+| `mount-qwen` | CPU | 600 s | Qwen3-0.6B and Gemma 4 E2B IT |
+| `mount-gemma` | CPU | 1,200 s | Gemma 4 E2B IT |
+
+All templates disable internet. The builder bundles the [CPU probe](../examples/cpu_profile.py)
+into each script so its `result.json` includes the worker's own `cpu_profile`
+before model code runs. A probe failure in a model script records
+`cpu_profile_error` and lets the workload continue. Running a model source
+file directly omits the probe. For the manual E5-to-Qwen workflow below,
+set the parent constants and add `kernel_sources` before saving the final
+request and computing its digest.
+
+Use `memory_limit_bytes` and `quota_cpu_equivalents` to inspect the visible
+cgroup limits. Unknown or unlimited values become JSON null. Check raw values,
+CPU affinity, guest topology and `memory_total_bytes` separately. A reported
+clock frequency is a sample. Each VM can differ, even on the same image.
+For CPU runs specify the string `"None"`. [Kaggle's notebook limits](https://www.kaggle.com/docs/notebooks)
+describe CPU sessions. The accelerator quota response does not establish
+whether a separate weekly CPU limit exists.
+
 ### Model workloads
 
 To measure the cost of first use, run the [CPU mount example](../examples/model_mount.py).
