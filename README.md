@@ -116,18 +116,50 @@ server error leaves delivery unknown; the helper does not automatically retry
 because Telegram may already have delivered the message. This helper does not
 itself monitor Kaggle jobs or schedule notifications.
 
-## Existing TPU job notifications
+For example, `printf '%s\n' 'Job status changed' | python3 scripts/telegram_send_message.py`
+reads the message from standard input. The `--file` option reads UTF-8 text from
+a file, and `--chat-id` overrides the configured destination. The helper prints
+the Telegram message ID on success and exits nonzero on failure; a timeout or
+server error can mean the message was delivered even when the outcome is
+unknown. Never commit the credential file or put its values in logs.
 
-`scripts/watch_kaggle_kernel.py` checks an existing notebook with `kaggle
-kernels status`. The supplied user systemd units in `deploy/systemd` monitor
-`takashi316/gemma4-tpu-staged-20261209-1205` every ten minutes. They neither
-submit nor cancel jobs. The watcher sends one notification when it observes
-`RUNNING` and one for a terminal scheduler status; a job that begins and ends
-between checks will only produce the terminal notification. Scheduler completion
-does not prove application success. State is stored under
-`~/.local/state/kaggle-tpu-watch/`, separately from the repository.
+## Kaggle notebook status notifications
 
-The watcher persists each attempt before sending to prevent duplicate messages
-after a crash or ambiguous network response. Consequently, a failed or
-interrupted send is not retried automatically; inspect the state and user
-journal if delivery is missing. A terminal result stops further API checks.
+The user systemd units in `deploy/systemd` run `scripts/watch_all_kaggle_kernels.py` every ten minutes. It discovers notebooks exposed by `kaggle kernels list --mine`, reads each latest scheduler status, and sends a Telegram message for observed changes. The initial scan establishes a baseline without notifying for existing jobs. State and a process lock are kept under `~/.local/state/kaggle-tpu-watch/`. No job is submitted or cancelled.
+
+Coverage is limited to identifiable notebooks returned by Kaggle and their latest execution. Redacted notebook references, inaccessible notebooks, interactive sessions, concurrent versions, and transitions occurring wholly between polls may be missed. Individual status failures are logged and retried at the next poll. A scheduler status does not establish application success.
+
+State is persisted before each send to avoid duplicate delivery after an ambiguous transport failure. A failed or interrupted send is not automatically retried; inspect the user journal and state if delivery is missing. The older `watch_kaggle_kernel.py` is retained for an explicitly selected notebook but must not be scheduled alongside this monitor for the same notebook, or duplicate notifications may result.
+
+### Install and operate the monitor
+
+The supplied service uses the absolute worktree path `/data/kaggle-mcp-proxy/main`,
+`/usr/bin/python3`, and the Kaggle CLI at `~/.local/bin/kaggle`. Authenticate the
+CLI and configure the Telegram credentials above for the systemd user before
+installing. If the worktree is elsewhere, edit the service's `ExecStart` path.
+Review any existing units with these names before replacing them.
+
+```sh
+mkdir -p ~/.config/systemd/user
+install -m 644 deploy/systemd/kaggle-tpu-watch.service deploy/systemd/kaggle-tpu-watch.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now kaggle-tpu-watch.timer
+systemctl --user list-timers kaggle-tpu-watch.timer
+journalctl --user -u kaggle-tpu-watch.service -n 50 --no-pager
+```
+
+For one manual check, run the command below using the same state file as the
+service. A lock prevents overlapping checks; after initialization, a manual
+check can send notifications for changes it observes.
+
+```sh
+/usr/bin/python3 scripts/watch_all_kaggle_kernels.py --state ~/.local/state/kaggle-tpu-watch/all-kernels.json
+```
+
+The first successful scan initializes the state without sending notifications
+for existing statuses. Preserve that file across restarts; removing it creates a
+new baseline and can hide changes. Stop scheduled checks with
+`systemctl --user disable --now kaggle-tpu-watch.timer`. User services need a
+running user manager; configure systemd lingering if checks must continue when
+the user is logged out. `Persistent=true` allows a missed scheduled check to run
+after the timer resumes, but cannot recover transitions between observations.

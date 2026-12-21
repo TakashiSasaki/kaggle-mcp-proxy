@@ -1,5 +1,5 @@
 [Unit]
-Description=Check the existing Kaggle TPU job every ten minutes
+Description=Check accessible Kaggle notebooks every ten minutes
 
 [Timer]
 OnCalendar=*:0/10

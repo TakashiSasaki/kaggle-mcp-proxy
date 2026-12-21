@@ -1,6 +1,6 @@
 [Unit]
-Description=Check the existing Kaggle TPU job and notify on status change
+Description=Monitor accessible Kaggle notebooks and notify status changes
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /data/kaggle-mcp-proxy/main/scripts/watch_kaggle_kernel.py --kernel takashi316/gemma4-tpu-staged-20261209-1205 --state %h/.local/state/kaggle-tpu-watch/gemma4-tpu-staged-20261209-1205.json
+ExecStart=/usr/bin/python3 /data/kaggle-mcp-proxy/main/scripts/watch_all_kaggle_kernels.py --state %h/.local/state/kaggle-tpu-watch/all-kernels.json
