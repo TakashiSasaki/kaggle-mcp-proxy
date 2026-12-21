@@ -163,7 +163,47 @@ func TestCatalogInvalidArguments(t *testing.T) {
 		{"model_source": "a/b/other/v/0"}, {"model_source": "a/b/other/../1"}, {"model_source": "a/b/unknown/v/1"}, {"model_source": testSource, "owner": "a"},
 		{"page_token": strings.Repeat("a", maxCatalogToken+1)}, {"page_token": ""}, {"page_token": nil}, {"unexpected": true}, {"Owner": "qwen-lm"}, {"request": map[string]any{}},
 	} {
-		catalogResult(t, s, catalogName, args, "invalid_arguments")
+		got := catalogResult(t, s, catalogName, args, "invalid_arguments")
+		if got["argument"] == nil || got["error"] == nil {
+			t.Errorf("missing field or correction for %v", args)
+		}
+	}
+}
+
+func TestCatalogErrorLetsAgentCorrectOneField(t *testing.T) {
+	calls := 0
+	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		n, p := decodeInternalCall(t, r)
+		if n != "list_models" || p["sortBy"] != "DownloadCount" || p["search"] != "Qwen" {
+			t.Fatalf("bad corrected request %s %v", n, p)
+		}
+		return fakeToolResponse(map[string]any{"models": []any{map[string]any{"ref": "qwen-lm/qwen-3-embedding"}}}), nil
+	})
+	for _, bad := range []any{"downloads", "downloadCount", "private-marker", 1} {
+		got := catalogResult(t, s, catalogName, map[string]any{"owner": "qwen-lm", "search": "Qwen", "sort_by": bad}, "invalid_arguments")
+		if got["argument"] != "sort_by" || !strings.Contains(got["error"].(string), "DownloadCount") || !reflect.DeepEqual(got["allowed_values"], []any{"Hotness", "DownloadCount", "VoteCount", "NotebookCount", "PublishTime", "CreateTime", "UpdateTime", "ViewTimeDesc"}) {
+			t.Fatal(got)
+		}
+	}
+	badType := catalogResult(t, s, catalogName, map[string]any{"page_size": 1.5}, "invalid_arguments")
+	if badType["argument"] != "page_size" {
+		t.Fatal(badType)
+	}
+	wrapped := catalogResult(t, s, catalogName, map[string]any{"request": map[string]any{"search": "private-marker"}}, "invalid_arguments")
+	props := modelCatalogTool["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	allowed := wrapped["allowed_fields"].([]any)
+	if len(props) != len(allowed) || wrapped["argument"] != "arguments" {
+		t.Fatal(wrapped)
+	}
+	for _, v := range allowed {
+		if props[v.(string)] == nil {
+			t.Fatal(v)
+		}
+	}
+	catalogResult(t, s, catalogName, map[string]any{"owner": "qwen-lm", "search": "Qwen", "sort_by": "DownloadCount"}, "")
+	if calls != 1 {
+		t.Fatal("invalid arguments reached upstream")
 	}
 }
 

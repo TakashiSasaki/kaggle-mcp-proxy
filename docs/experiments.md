@@ -178,6 +178,27 @@ older versions with `list_model_variation_versions`, filter by all four
 identifiers before choosing a version. In one live request for Transformers
 0.6b the first page listed GGUF variants instead.
 
+### Read-only catalog client
+
+Agents with shell access to this host can use [browse_models.py](../examples/browse_models.py).
+Each command makes one catalog call through the local MCP bridge and prints
+one JSON object. It never runs a notebook. The first use of `uv` may fetch
+the pinned Python MCP SDK.
+
+```sh
+uv run --script examples/browse_models.py --owner qwen-lm --search 'Qwen 3 Embedding' --sort-by DownloadCount --page-size 4
+uv run --script examples/browse_models.py --model qwen-lm/qwen-3-embedding --page-size 6
+uv run --script examples/browse_models.py --model-source qwen-lm/qwen-3-embedding/transformers/0.6b/1 --page-size 10
+```
+
+Exit 0 means a model page was read. Check `empty_upstream` and `has_more`.
+Exit 4 means explicit missing consent for that model. Exit 2 covers all
+other errors. Correct the named `argument` for `invalid_arguments` before
+reading again. In 0.3.1 a misspelled `sort_by` returns the allowed values.
+For SDK 2.3.0 clients match `tool.name == "local_model_catalog"` exactly
+and use `tool.input_schema`. Matching a substring of another tool's help
+can accidentally select the wrong API.
+
 ### Submitting and checking a run
 
 1. Call `get_accelerator_quota` with `{"request":{}}`. Check used, reserved,

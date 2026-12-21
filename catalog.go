@@ -21,6 +21,7 @@ const (
 
 var (
 	catalogRef       = regexp.MustCompile("^" + modelRefPattern + "$")
+	catalogFields    = []string{"owner", "search", "sort_by", "model", "model_source", "page_size", "page_token"}
 	catalogSorts     = []string{"Hotness", "DownloadCount", "VoteCount", "NotebookCount", "PublishTime", "CreateTime", "UpdateTime", "ViewTimeDesc"}
 	modelCatalogTool = map[string]any{
 		"name":        "local_model_catalog",
@@ -55,49 +56,77 @@ func catalogText(s string, max int) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= max && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func (a catalogArgs) request() (string, map[string]any) {
+// Report a known field and a correction without echoing query text, tokens,
+// arbitrary field names or an entire schema back to the client.
+func catalogArgumentFailure(w http.ResponseWriter, m message, field string) {
+	out := map[string]any{"tool": m.Params.Name, "error_kind": "invalid_arguments", "argument": field}
+	switch field {
+	case "sort_by":
+		out["error"] = "sort_by is case-sensitive. For download count use DownloadCount."
+		out["allowed_values"] = catalogSorts
+	case "page_size":
+		out["error"] = "page_size must be an integer from 1 to 10."
+	case "page_token":
+		out["error"] = "Use the previous next_page_token unchanged or omit page_token on the first page."
+	case "model":
+		out["error"] = "Set model to the owner/model ref from search. Combine only with page_size and page_token."
+	case "model_source":
+		out["error"] = "Copy one pinned owner/model/framework/variation/version from variations[].model_source. Combine only with paging."
+	case "owner":
+		out["error"] = "Use the publisher slug alone in owner, e.g. qwen-lm."
+	case "search":
+		out["error"] = "Use 1 to 128 characters of nonblank search text without control characters."
+	default:
+		out["error"] = "Use flat arguments. Omit nulls and the request wrapper. Use exact field names and types from the tool schema."
+		out["allowed_fields"] = catalogFields
+	}
+	replyJSON(w, m.ID, out, true)
+}
+
+// The third return value is the field to correct on a validation failure.
+func (a catalogArgs) request() (string, map[string]any, string) {
 	if a.PageSize < 1 || a.PageSize > maxCatalogSize {
-		return "", nil
+		return "", nil, "page_size"
 	}
 	req := map[string]any{"pageSize": a.PageSize}
 	if a.PageToken != nil {
 		if !catalogText(*a.PageToken, maxCatalogToken) {
-			return "", nil
+			return "", nil, "page_token"
 		}
 		req["pageToken"] = *a.PageToken
 	}
 	if a.ModelSource != nil {
 		if a.Model != nil || a.Owner != nil || a.Search != nil || a.SortBy != nil || !addModelSource(req, *a.ModelSource) {
-			return "", nil
+			return "", nil, "model_source"
 		}
-		return modelFileTool, req
+		return modelFileTool, req, ""
 	}
 	if a.Model != nil {
 		if a.Owner != nil || a.Search != nil || a.SortBy != nil || len(*a.Model) > 256 || !catalogRef.MatchString(*a.Model) {
-			return "", nil
+			return "", nil, "model"
 		}
 		req["ownerSlug"], req["modelSlug"], _ = strings.Cut(*a.Model, "/")
-		return "list_model_variations", req
+		return "list_model_variations", req, ""
 	}
 	if a.Owner != nil {
 		if len(*a.Owner) > 128 || !ownerPattern.MatchString(*a.Owner) {
-			return "", nil
+			return "", nil, "owner"
 		}
 		req["owner"] = *a.Owner
 	}
 	if a.Search != nil {
 		if !catalogText(*a.Search, 128) {
-			return "", nil
+			return "", nil, "search"
 		}
 		req["search"] = *a.Search
 	}
 	if a.SortBy != nil {
 		if !slices.Contains(catalogSorts, *a.SortBy) {
-			return "", nil
+			return "", nil, "sort_by"
 		}
 		req["sortBy"] = *a.SortBy
 	}
-	return "list_models", req
+	return "list_models", req, ""
 }
 
 // The upstream response uses enum constants, the file API uses enum names,
@@ -263,12 +292,18 @@ func (a catalogArgs) project(obj map[string]any) map[string]any {
 func (s *proxyServer) modelCatalog(ctx context.Context, w http.ResponseWriter, m message) {
 	a := catalogArgs{PageSize: defaultCatalogSize}
 	if len(m.Params.Arguments) != 0 && !strictArguments(m, &a) {
-		toolFailure(w, m, "invalid_arguments", "Use flat catalog arguments with no unknown or null fields.")
+		field := "arguments"
+		if issue, ok := json.Unmarshal(m.Params.Arguments, &catalogArgs{}).(*json.UnmarshalTypeError); ok {
+			if slices.Contains(catalogFields, issue.Field) {
+				field = issue.Field
+			}
+		}
+		catalogArgumentFailure(w, m, field)
 		return
 	}
-	name, req := a.request()
-	if req == nil {
-		toolFailure(w, m, "invalid_arguments", "Choose search filters, model (owner/model) or a pinned model_source. Page size must be 1 to 10.")
+	name, req, invalid := a.request()
+	if invalid != "" {
+		catalogArgumentFailure(w, m, invalid)
 		return
 	}
 	obj, err := s.callKaggle(ctx, name, req)
