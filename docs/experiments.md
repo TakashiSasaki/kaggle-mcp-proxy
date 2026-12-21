@@ -122,6 +122,7 @@ and review its saved request before deciding how to proceed.
 | --- | --- | --- |
 | [Multilingual E5 retrieval](../examples/e5_retrieval.py) | `NvidiaTeslaT4` or `TpuV5E8` | `dangkhoa2016/intfloat-multilingual-e5-small/transformers/default/1` |
 | [Qwen3 generation](../examples/qwen_generation.py) | `NvidiaTeslaT4` | `qwen-lm/qwen-3/transformers/0.6b/1` |
+| Same script with `MODEL_SIZE = "1.7B"` | `NvidiaTeslaT4` | `qwen-lm/qwen-3/transformers/1.7b/1` |
 
 Set the script's `RUN_ID` assignment to your unique ID, and the E5
 `TARGET` assignment to the shape you request. Keep the placeholder check in
@@ -136,10 +137,39 @@ Transformers. The JAX path implements only this pinned BERT encoder and uses
 one TPU device. The model, tokenizer and configuration are checked against
 the reference hashes. The three expected passage indices are 2, 0, 1.
 
-[Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) uses a Japanese query,
-greedy decoding, disabled thinking, a 32-token output limit and a single GPU.
-The script verifies the weights and records tokenizer and configuration hashes.
-A single prompt is an execution check. It cannot establish model quality.
+The [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B/tree/6130ef31402718485ca4d80a6234f70d9a4cf362)
+and [1.7B](https://huggingface.co/Qwen/Qwen3-1.7B/tree/d3e258980a49b060055ea9038dad99d75923f7c4)
+examples use a Japanese query, greedy decoding, disabled thinking, a 32-token
+output limit and a single GPU. The script checks the hashes of the weights,
+index if sharded, configuration and tokenizer files including the chat template.
+The default example checks the answer without context.
+
+### Chain a retrieval result into generation
+
+1. Verify the E5 output with `local_kernel_result`. Record its exact
+   `kernel`, `report.run_id` and `sha256`. Confirm the expected indices and
+   compare the digest with the E5 log before using its text.
+2. In the Qwen script set `E5_RUN_ID` and `E5_SHA256` to those values and
+   set a fresh `RUN_ID`. Submit with the E5 `kernel` (including its numeric
+   version) as the only entry in `kernel_sources`. Supply the Qwen
+   `model_sources` entry for the selected `MODEL_SIZE`.
+3. Confirm `source_match`, `settings_match` and `accelerator_flags_match`
+   in `local_batch_lookup`. Kaggle may report an unversioned kernel input
+   for a pinned request. Check `kernel_sources_without_version`. When all
+   input lists match after omitting the requested kernel versions,
+   `inputs_match_without_kernel_versions` can be true. The original
+   `inputs_match` and `metadata_verified` stay false. Older receipts have
+   no secondary digest. Investigate any other mismatch before using outputs.
+4. Inspect `report.e5` in the generation result. The script checks the
+   mounted file against the recorded E5 digest and run ID before reading
+   its passages. Matching bytes establish the file content. They cannot
+   identify which of two identical notebook versions was mounted.
+5. Inspect `generation_completed` and each entry in `trials`. The three
+   conditions are no context, lowest score, then highest score. The
+   script scores the trimmed answer against 東京 or 東京都 with optional
+   Japanese full stop. `success` uses the highest-ranked condition in
+   paired mode and the baseline otherwise. A single question cannot
+   establish model quality. Earlier trials can include warm-up time.
 
 ## Recovery boundaries
 

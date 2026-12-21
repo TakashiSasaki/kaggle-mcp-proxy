@@ -1,5 +1,9 @@
+import hashlib
+import json
 import math
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import e5_retrieval as e5
@@ -33,6 +37,64 @@ class ExperimentTests(unittest.TestCase):
                 self.assertIn('"success": false', report)
                 self.assertIn('"error":', report)
                 self.assertIn('"run_id":', report)
+
+    def test_qwen_exact_answer(self):
+        for answer in ["東京", "東京都。"]:
+            self.assertTrue(qwen.correct(answer))
+        for answer in ["京都", "東京ではない", "東京都と京都", ""]:
+            self.assertFalse(qwen.correct(answer))
+
+    def test_weight_shards_and_template(self):
+        self.assertEqual(qwen.FILES.keys(), qwen.REVISIONS.keys())
+        for size, count in [("0.6B", 7), ("1.7B", 9)]:
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                expected = {}
+                for name in qwen.COMMON | qwen.FILES[size]:
+                    data = name.encode()
+                    (root / name).write_bytes(data)
+                    expected[name] = hashlib.sha256(data).hexdigest()
+                self.assertEqual(len(expected), count)
+                report = {}
+                qwen.verify_model(report, root, expected)
+                self.assertEqual(report["sha256"], expected)
+                extra = root / "extra.safetensors"
+                extra.write_bytes(b"extra")
+                with self.assertRaisesRegex(ValueError, "Unexpected weight files"):
+                    qwen.verify_model({}, root, expected)
+                extra.unlink()
+                (root / "tokenizer_config.json").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "tokenizer_config"):
+                    qwen.verify_model({}, root, expected)
+
+    def test_qwen_uses_verified_e5_ranking(self):
+        result = dict(run_id="demo", success=True, texts=e5.TEXTS,
+                      top=[2], scores=[[0.25, 0.1, 0.75, 0.5]])
+        data = json.dumps(result).encode()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(
+                qwen, E5_RUN_ID="demo", E5_SHA256=hashlib.sha256(data).hexdigest()):
+            root = Path(folder)
+            with self.assertRaisesRegex(ValueError, "one E5 result"):
+                qwen.evidence({}, root)
+            path = root / "result.json"
+            path.write_bytes(data)
+            report = {}
+            prompts = qwen.evidence(report, root)
+            self.assertIn("Tokyo", prompts["highest"])
+            self.assertIn("Mars", prompts["lowest"])
+            self.assertEqual(report["e5"]["best"], 2)
+            with mock.patch.object(qwen, "E5_RUN_ID", "other"):
+                with self.assertRaisesRegex(ValueError, "Unexpected E5 run"):
+                    qwen.evidence({}, root)
+            path.write_bytes(data + b" ")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                qwen.evidence({}, root)
+            result["top"] = [0]
+            broken = json.dumps(result).encode()
+            path.write_bytes(broken)
+            with mock.patch.object(qwen, "E5_SHA256", hashlib.sha256(broken).hexdigest()):
+                with self.assertRaisesRegex(ValueError, "ranking"):
+                    qwen.evidence({}, root)
 
 
 if __name__ == "__main__":

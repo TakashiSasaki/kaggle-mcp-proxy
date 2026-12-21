@@ -41,7 +41,7 @@ var (
 	}
 	batchLookupTool = map[string]any{
 		"name":        "local_batch_lookup",
-		"description": "Recover a local_batch_submit receipt by run_id, including ambiguous attempts. By default check the saved source/settings against Kaggle and query the exact version's scheduler status via CLI. No submission or cancellation.",
+		"description": "Recover a local_batch_submit receipt by run_id, including ambiguous attempts. Check the saved source, inputs and settings against Kaggle and query the version's CLI status. If Kaggle omits notebook input versions, verify mounted hashes. Never submits or cancels.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id"},
 			"properties": map[string]any{"run_id": runIDSchema, "refresh": map[string]any{"type": "boolean", "description": "Check Kaggle now (default true). False only reads the local record."}},
@@ -138,20 +138,38 @@ func (in batchInputs) hash() string {
 	return digest(b)
 }
 
+// Kaggle can return owner/slug for a pinned owner/slug/version input.
+// Keep a second digest for diagnosis only. It never satisfies inputs_match.
+func (in batchInputs) withoutKernelVersionsHash() string {
+	changed := false
+	in.Kernels = append([]string(nil), in.Kernels...)
+	for i, ref := range in.Kernels {
+		if strings.Count(ref, "/") == 2 {
+			in.Kernels[i] = ref[:strings.LastIndexByte(ref, '/')]
+			changed = true
+		}
+	}
+	if !changed {
+		return ""
+	}
+	return in.hash()
+}
+
 type batchRecord struct {
-	RunID       string `json:"run_id"`
-	Notebook    string `json:"notebook"`
-	Version     int    `json:"version_number,omitempty"`
-	State       string `json:"state"`
-	RequestHash string `json:"request_sha256"`
-	SourceHash  string `json:"source_sha256"`
-	InputHash   string `json:"inputs_sha256"`
-	Shape       string `json:"machine_shape"`
-	Timeout     int32  `json:"timeout_seconds"`
-	Internet    bool   `json:"enable_internet"`
-	Created     string `json:"created_at"`
-	Updated     string `json:"updated_at"`
-	Problem     string `json:"problem,omitempty"`
+	RunID           string `json:"run_id"`
+	Notebook        string `json:"notebook"`
+	Version         int    `json:"version_number,omitempty"`
+	State           string `json:"state"`
+	RequestHash     string `json:"request_sha256"`
+	SourceHash      string `json:"source_sha256"`
+	InputHash       string `json:"inputs_sha256"`
+	UnversionedHash string `json:"inputs_without_kernel_versions_sha256,omitempty"`
+	Shape           string `json:"machine_shape"`
+	Timeout         int32  `json:"timeout_seconds"`
+	Internet        bool   `json:"enable_internet"`
+	Created         string `json:"created_at"`
+	Updated         string `json:"updated_at"`
+	Problem         string `json:"problem,omitempty"`
 }
 
 type batchLedger struct {
@@ -178,7 +196,8 @@ func (s *proxyServer) batches(write bool, fn func(map[string]batchRecord) error)
 		}
 		for key, entry := range ledger.Batches {
 			if !validRunID(key) || entry.RunID != key || !kernelRef.MatchString(entry.Notebook) ||
-				strings.Count(entry.Notebook, "/") != 1 || !hexDigest.MatchString(entry.RequestHash) || !hexDigest.MatchString(entry.SourceHash) || !hexDigest.MatchString(entry.InputHash) {
+				strings.Count(entry.Notebook, "/") != 1 || !hexDigest.MatchString(entry.RequestHash) || !hexDigest.MatchString(entry.SourceHash) || !hexDigest.MatchString(entry.InputHash) ||
+				(entry.UnversionedHash != "" && !hexDigest.MatchString(entry.UnversionedHash)) {
 				return errors.New("invalid batch record")
 			}
 		}
@@ -213,7 +232,8 @@ func (s *proxyServer) beginBatch(a batchArgs) (batchRecord, bool, error) {
 		ref := a.Owner + "/mcp-" + strings.TrimRight(prefix, "-") + "-" + id[:16]
 		now := nowUTC()
 		rec = batchRecord{RunID: a.RunID, Notebook: ref, State: "outcome_unknown", Created: now, Updated: now,
-			RequestHash: hash, SourceHash: digest([]byte(a.Code)), InputHash: a.batchInputs.hash(), Shape: a.Shape, Timeout: a.Timeout, Internet: a.Internet}
+			RequestHash: hash, SourceHash: digest([]byte(a.Code)), InputHash: a.batchInputs.hash(), UnversionedHash: a.batchInputs.withoutKernelVersionsHash(),
+			Shape: a.Shape, Timeout: a.Timeout, Internet: a.Internet}
 		all[a.RunID] = rec
 		created = true
 		return nil
@@ -348,21 +368,42 @@ func (s *proxyServer) observeBatch(ctx context.Context, rec batchRecord) map[str
 		return obs
 	}
 	var inputs struct {
-		Models   []string `json:"model_data_sources"`
-		Datasets []string `json:"dataset_data_sources"`
-		Kernels  []string `json:"kernel_data_sources"`
+		Models       []string `json:"model_data_sources"`
+		Datasets     []string `json:"dataset_data_sources"`
+		Kernels      []string `json:"kernel_data_sources"`
+		Competitions []string `json:"competition_data_sources"`
 	}
 	raw, _ := json.Marshal(meta)
-	inputMatch := json.Unmarshal(raw, &inputs) == nil && (batchInputs{inputs.Models, inputs.Datasets, inputs.Kernels}).hash() == rec.InputHash
-	settingsMatch := meta["is_private"] == true && meta["machine_shape"] == rec.Shape && meta["enable_internet"] == rec.Internet &&
+	known := json.Unmarshal(raw, &inputs) == nil
+	inputHash := (batchInputs{inputs.Models, inputs.Datasets, inputs.Kernels}).hash()
+	inputMatch := known && len(inputs.Competitions) == 0 && inputHash == rec.InputHash
+	flagsMatch := meta["enable_gpu"] == strings.HasPrefix(rec.Shape, "Nvidia") && meta["enable_tpu"] == strings.HasPrefix(rec.Shape, "Tpu")
+	settingsMatch := flagsMatch && meta["is_private"] == true && meta["machine_shape"] == rec.Shape && meta["enable_internet"] == rec.Internet &&
 		meta["language"] == "python" && meta["kernel_type"] == "script"
+	obs["accelerator_flags_match"] = flagsMatch
 	obs["inputs_match"] = inputMatch
 	obs["settings_match"] = settingsMatch
 	obs["metadata_verified"] = inputMatch && settingsMatch
-	obs["uncertainty"] = "Only the saved source, inputs, language, privacy, internet and requested shape were compared. Verify mount hashes, the actual device and the application result."
+	uncertainty := "Only the saved source, inputs, language, privacy, internet, accelerator flags and requested shape were compared. Verify mount hashes, the actual device and the application result."
 	if !inputMatch || !settingsMatch {
-		obs["uncertainty"] = "Saved settings or source lists differ or are incomplete. A job may be running. Inspect the version and mounted files."
+		uncertainty = "Saved settings or source lists differ or are incomplete. A job may be running. Inspect the version and mounted files."
 	}
+	if known {
+		var unversioned []string
+		for _, k := range inputs.Kernels {
+			if strings.Count(k, "/") == 1 && kernelRef.MatchString(k) {
+				unversioned = append(unversioned, k)
+			}
+		}
+		if len(unversioned) != 0 {
+			obs["kernel_sources_without_version"] = unversioned
+			if len(inputs.Competitions) == 0 && inputHash == rec.UnversionedHash {
+				obs["inputs_match_without_kernel_versions"] = true
+			}
+			uncertainty += " Kaggle returned unversioned notebook inputs. Verify each mounted file against the expected run ID and digest before using it."
+		}
+	}
+	obs["uncertainty"] = uncertainty
 	if status, failure := s.kernelStatus(ctx, ref); failure != nil {
 		obs["status_error"] = failure.ErrorKind
 	} else {

@@ -282,6 +282,7 @@ func TestBatchObserveUnknownOutcome(t *testing.T) {
 			t.Errorf("unexpected reconciliation request: %s %#v", name, req)
 		}
 		meta := map[string]any{"ref": ref, "current_version_number": 1, "language": "python", "kernel_type": "script", "is_private": true, "enable_internet": false, "machine_shape": a.Shape,
+			"enable_gpu": true, "enable_tpu": false,
 			"model_data_sources": []string{"google/example/Transformers/test/1"}, "kernel_data_sources": a.Kernels, "dataset_data_sources": a.Datasets}
 		src := a.Code
 		switch variant {
@@ -293,8 +294,21 @@ func TestBatchObserveUnknownOutcome(t *testing.T) {
 			delete(meta, "is_private")
 		case "device_changed":
 			meta["machine_shape"] = "None"
+		case "gpu_disabled":
+			meta["enable_gpu"] = false
+		case "tpu_flag_missing":
+			delete(meta, "enable_tpu")
 		case "inputs_changed":
 			delete(meta, "model_data_sources")
+		case "unversioned", "unversioned_and_changed":
+			meta["kernel_data_sources"] = []string{"a/c"}
+			if variant == "unversioned_and_changed" {
+				delete(meta, "model_data_sources")
+			}
+		case "different_input_version":
+			meta["kernel_data_sources"] = []string{"a/c/3"}
+		case "unexpected_competition":
+			meta["competition_data_sources"] = []string{"other"}
 		case "unavailable":
 			return nil, errors.New("private endpoint")
 		}
@@ -310,7 +324,9 @@ func TestBatchObserveUnknownOutcome(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntest \"$*\" = \"kernels status "+ref+"/1\" || exit 2\necho 'nb has status \"KernelWorkerStatus.QUEUED\"'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, variant = range []string{"matching", "different_code", "different_version", "private_missing", "device_changed", "inputs_changed", "unavailable"} {
+	for _, variant = range []string{"matching", "different_code", "different_version", "private_missing", "device_changed",
+		"gpu_disabled", "tpu_flag_missing", "inputs_changed", "unversioned", "unversioned_and_changed",
+		"different_input_version", "unexpected_competition", "unavailable"} {
 		w, env := callMCP(t, freshProxy(s), mcpBody("local_batch_lookup", map[string]string{"run_id": rec.RunID}))
 		if readReceipt(t, env) != rec || strings.Contains(w.Body.String(), "hello-secret") || strings.Contains(w.Body.String(), "private endpoint") {
 			t.Errorf("receipt changed or content exposed: %s", w.Body.String())
@@ -322,9 +338,28 @@ func TestBatchObserveUnknownOutcome(t *testing.T) {
 		if variant == "matching" && (data.Observation["scheduler_status"] != "QUEUED" || data.Observation["terminal"] != false) {
 			t.Fatal("missing CLI status")
 		}
+		if (data.Observation["inputs_match_without_kernel_versions"] == true) != (variant == "unversioned") ||
+			(data.Observation["kernel_sources_without_version"] != nil) != strings.HasPrefix(variant, "unversioned") {
+			t.Errorf("%s: bad notebook input diagnosis %+v", variant, data)
+		}
+		if (variant == "gpu_disabled" || variant == "tpu_flag_missing") && data.Observation["accelerator_flags_match"] != false {
+			t.Errorf("misleading accelerator flags: %+v", data)
+		}
 		if (variant == "different_code" || variant == "different_version" || variant == "unavailable") && data.Observation["scheduler_status"] != nil {
 			t.Fatal("linked the wrong notebook")
 		}
+	}
+}
+
+func TestVersionlessDigestDoesNotChangeRequestedInputs(t *testing.T) {
+	a := batchExample()
+	a.Kernels = []string{"a/c/2", "a/d", "b/e/12"}
+	before := a.batchInputs.hash()
+	other := a
+	other.Kernels = []string{"b/e", "a/c", "a/d"}
+	if got := a.withoutKernelVersionsHash(); got != other.batchInputs.hash() || got == before ||
+		a.batchInputs.hash() != before || other.withoutKernelVersionsHash() != "" {
+		t.Fatal("diagnostic digest changed the inputs or dropped a notebook")
 	}
 }
 
