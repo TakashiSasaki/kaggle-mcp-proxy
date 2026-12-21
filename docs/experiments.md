@@ -88,7 +88,9 @@ alone without a prior cloud refresh was not tested.
    start at 15 seconds and extend to several minutes in a long queue.
    For a short log snapshot call `local_kernel_logs` with the versioned
    reference and `snapshot_seconds`. After completion use `mode: "persisted"`.
-   A bounded tail can omit the stage or digest.
+   A bounded tail can omit the stage or digest. From 0.2.3 a whitespace-only
+   snapshot has `empty: true` and `incomplete: true`. For example, the CLI
+   can print one newline when no saved log exists. Raw bytes are preserved.
 6. Call `local_kernel_result` with the versioned reference. Supply
    `expected_run_id` and, when available, `expected_sha256` from the matching
    log or independently trusted manifest. Inspect `report.success`, the

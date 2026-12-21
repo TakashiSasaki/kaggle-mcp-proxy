@@ -712,7 +712,9 @@ func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
 		logs = trimmed
 	}
 	truncated := bufTruncated || linesDropped
-	empty := len(logs) == 0
+	// Kaggle CLI 2.2.5 prints a newline even when the saved log is absent.
+	// Preserve the original log and byte counts, but report no usable text.
+	empty := strings.TrimSpace(logs) == ""
 	streamDisconnected := strings.Contains(stderr, "giving up") || strings.Contains(stderr, "Log stream connection failed")
 	incomplete := timedOut || truncated || empty || streamDisconnected
 
@@ -724,7 +726,7 @@ func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
 		reasons = append(reasons, fmt.Sprintf("output truncated to latest %d bytes (%d prefix bytes omitted)", len(logs), droppedBytes))
 	}
 	if empty {
-		reasons = append(reasons, "no log output was received; empty logs do not prove the job is idle, queued, or failed")
+		reasons = append(reasons, "the returned log has no non-whitespace text. Check scheduler status separately")
 	}
 	if streamDisconnected {
 		reasons = append(reasons, "Kaggle CLI log stream disconnected after retry failures before end-of-log")

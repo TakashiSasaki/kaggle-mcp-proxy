@@ -354,6 +354,34 @@ done
 	}
 }
 
+func TestPersistedLogContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		empty      bool
+	}{
+		{"cli_printed_empty_log", "\n", true},
+		{"blank_lines", " \r\n\t\n", true},
+		{"nonblank", " 0\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MOCK_LOG_OUTPUT", tc.text)
+			s := setupFakeKaggle(t, "#!/bin/sh\nprintf '%s' \"$MOCK_LOG_OUTPUT\"\n")
+			_, env := callMCP(t, s, mcpBody("local_kernel_logs", map[string]string{"kernel": "owner/nb/1", "mode": "persisted"}))
+			if env.Result == nil || env.Result.IsError {
+				t.Fatalf("unexpected log error: %+v", env)
+			}
+			var got logSnapshotResult
+			if err := json.Unmarshal(env.Result.StructuredContent, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Empty != tc.empty || got.Incomplete != tc.empty || got.TimedOut ||
+				got.Logs != tc.text || got.ReturnedBytes != len(tc.text) || got.TotalStdoutBytes != int64(len(tc.text)) {
+				t.Fatalf("unexpected log snapshot: %+v", got)
+			}
+		})
+	}
+}
+
 func TestLogsTimeoutEmptyAndDisconnect(t *testing.T) {
 	t.Run("timeout_with_partial_output", func(t *testing.T) {
 		s := setupFakeKaggle(t, "#!/bin/sh\nprintf 'partial line\\n'\nsleep 2\n")
