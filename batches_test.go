@@ -23,6 +23,23 @@ func batchExample() batchArgs {
 	}
 }
 
+// Exercise the real read-before-save sequence in the submission/recovery
+// tests. Keep the dispatch counters and disconnect injection on writes only.
+func batchProxyForTest(t *testing.T, save mockTransport) *proxyServer {
+	t.Helper()
+	return proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Mcp-Name") == modelFileTool {
+			name, req := decodeInternalCall(t, r)
+			if name != modelFileTool || req["ownerSlug"] != "google" || req["modelSlug"] != "example" || req["framework"] != "Transformers" ||
+				req["instanceSlug"] != "test" || req["versionNumber"] != float64(1) || req["pageSize"] != float64(1) {
+				t.Errorf("bad model check: %v", req)
+			}
+			return fakeToolResponse(map[string]any{"files": []any{map[string]any{"name": "config.json"}}}), nil
+		}
+		return save(r)
+	})
+}
+
 func readReceipt(t *testing.T, env mcpCallEnvelope) batchRecord {
 	t.Helper()
 	var res struct {
@@ -62,7 +79,7 @@ func TestBatchIntentConflictAndRestart(t *testing.T) {
 	a := batchExample()
 	var sends atomic.Int32
 	var ledger string
-	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+	s := batchProxyForTest(t, func(r *http.Request) (*http.Response, error) {
 		sends.Add(1)
 		ref := checkSave(t, r, a)
 		raw, err := os.ReadFile(ledger)
@@ -122,7 +139,7 @@ func TestConcurrentBatchSubmissionsAndDisconnect(t *testing.T) {
 	var calls atomic.Int32
 	dispatched := make(chan struct{})
 	release := make(chan struct{})
-	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+	s := batchProxyForTest(t, func(r *http.Request) (*http.Response, error) {
 		if calls.Add(1) != 1 {
 			return nil, errors.New("unexpected repeat")
 		}
@@ -179,7 +196,7 @@ func TestBatchFailuresBlockRepeat(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			count := 0
 			var ledger string
-			s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+			s := batchProxyForTest(t, func(r *http.Request) (*http.Response, error) {
 				count++
 				ref := checkSave(t, r, a)
 				obj := map[string]any{"ref": ref, "version_number": 1}

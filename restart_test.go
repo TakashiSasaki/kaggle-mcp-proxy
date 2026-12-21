@@ -43,7 +43,7 @@ func TestBatchProcessHelper(t *testing.T) {
 		base := http.DefaultTransport
 		s.httpClient.Transport = mockTransport(func(r *http.Request) (*http.Response, error) {
 			response, err := base.RoundTrip(r)
-			if err != nil || response.StatusCode != 200 {
+			if err != nil || response.StatusCode != 200 || r.Header.Get("Mcp-Name") != "save_notebook" {
 				return response, err
 			}
 			// Upstream has received the request. Do not read its body.
@@ -101,6 +101,10 @@ func TestBatchProcessRestart(t *testing.T) {
 			}
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Mcp-Name") == modelFileTool {
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":"kaggle-proxy","result":{"structuredContent":{"files":[{"name":"config.json"}]},"content":[]}}`)
+					return
+				}
 				calls.Add(1)
 				var m message
 				if err := json.NewDecoder(r.Body).Decode(&m); err != nil || m.Params.Name != "save_notebook" {
@@ -142,7 +146,7 @@ func TestGracefulStopRecordsInFlightReceipt(t *testing.T) {
 	a := batchExample()
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+	s := batchProxyForTest(t, func(r *http.Request) (*http.Response, error) {
 		ref := checkSave(t, r, a)
 		close(entered)
 		select {

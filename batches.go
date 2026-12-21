@@ -14,17 +14,20 @@ import (
 	"time"
 )
 
+// Kaggle model names can contain internal dots (e.g. qwen-lm/qwen2.5).
+const modelRefPattern = `[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+([.][a-zA-Z0-9_-]+)*`
+
 var (
 	runIDPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	ownerPattern    = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]*$`)
-	modelPattern    = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+/[1-9][0-9]*$`)
+	modelPattern    = regexp.MustCompile(`^` + modelRefPattern + `/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+/[1-9][0-9]*$`)
 	batchShapes     = []string{"None", "NvidiaTeslaT4", "NvidiaL4", "NvidiaL4X1", "NvidiaTeslaA100", "NvidiaH100", "NvidiaRtxPro6000", "TpuV5E8", "TpuV6E8"}
 	runIDSchema     = map[string]any{"type": "string", "description": "Unique non-secret experiment ID chosen before sending. Include it in result.json as run_id. Reuse it only to recover this submission.", "pattern": runIDPattern.String(), "minLength": 8, "maxLength": 48}
 	batchSubmitTool = map[string]any{
 		"name": "local_batch_submit",
 		"description": `Run one new private Python script. Internet off by default. ` + cpuGuidance +
 			` Check get_accelerator_quota before GPU/TPU. ` + acceleratorGuidance +
-			` Save the unique run_id and arguments first. The ledger prevents repeat dispatch for the same ID. No automatic retry. Recover via local_batch_lookup. Avoid duplicate jobs and respect hardware constraints.`,
+			` Save the unique run_id and arguments first. The ledger prevents repeat dispatch for the same ID. No automatic retry. Recover via local_batch_lookup. Model file access is checked before submission. For model_consent_required ask the user to review terms on Kaggle. Avoid duplicate jobs and respect hardware constraints.`,
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id", "owner", "code", "machine_shape", "timeout_seconds"},
 			"properties": map[string]any{
@@ -34,7 +37,7 @@ var (
 				"machine_shape":   map[string]any{"type": "string", "description": `Use the string "None" for free CPU only (4 logical CPUs and 30 GiB RAM observed, up to 12 hours per session, separate from GPU/TPU time). Choose NvidiaTeslaT4 for CUDA. If either accelerator works and startup matters, T4 started sooner in local trials. Use TpuV5E8 for TPU-compatible code such as JAX/XLA when a long wait is acceptable. TPU waits here have exceeded 12 hours. Availability varies. Respect the requested device and verify it at runtime.`, "enum": batchShapes},
 				"timeout_seconds": map[string]any{"type": "integer", "description": "Requested runtime in seconds including setup and model loading. Queue time is separate and may be much longer. Set a separate deadline for checking a pending job.", "minimum": 1, "maximum": 2147483647},
 				"enable_internet": map[string]any{"type": "boolean", "description": "Allow the notebook to access the internet (default false)."},
-				"model_sources":   map[string]any{"type": "array", "description": "Versioned owner/model/framework/variation/version references.", "items": map[string]any{"type": "string", "pattern": modelPattern.String()}},
+				"model_sources":   map[string]any{"type": "array", "description": "Attach Kaggle Models offline. Use pinned owner/model/framework/variation/version references from local_model_catalog. A failed model_access_check stops before dispatch. Only model_consent_required confirms missing consent.", "items": map[string]any{"type": "string", "pattern": modelPattern.String()}},
 				"dataset_sources": map[string]any{"type": "array", "description": "Kaggle owner/dataset references.", "items": map[string]any{"type": "string"}},
 				"kernel_sources":  map[string]any{"type": "array", "description": "Kaggle owner/notebook[/version] inputs. Verify mounted artifacts independently.", "items": map[string]any{"type": "string"}},
 			},
@@ -72,12 +75,16 @@ func validRunID(id string) bool {
 	return len(id) >= 8 && len(id) <= 48 && runIDPattern.MatchString(id)
 }
 
+func validModelSource(ref string) bool {
+	return modelPattern.MatchString(ref) && !strings.Contains(ref, "/../") && !strings.Contains(ref, "/./")
+}
+
 func (a batchArgs) valid() bool {
 	if !validRunID(a.RunID) || !ownerPattern.MatchString(a.Owner) || strings.TrimSpace(a.Code) == "" || a.Timeout <= 0 {
 		return false
 	}
 	for _, ref := range a.Models {
-		if !modelPattern.MatchString(ref) || strings.Contains(ref, "/../") || strings.Contains(ref, "/./") {
+		if !validModelSource(ref) {
 			return false
 		}
 	}
@@ -213,10 +220,27 @@ func (s *proxyServer) batches(write bool, fn func(map[string]batchRecord) error)
 	})
 }
 
+func (a batchArgs) requestHash() string {
+	request, _ := json.Marshal(a)
+	return digest(request)
+}
+
+func (s *proxyServer) readBatch(runID string) (batchRecord, error) {
+	var rec batchRecord
+	err := s.batches(false, func(all map[string]batchRecord) error {
+		var ok bool
+		rec, ok = all[runID]
+		if !ok {
+			return errBatchAbsent
+		}
+		return nil
+	})
+	return rec, err
+}
+
 func (s *proxyServer) beginBatch(a batchArgs) (batchRecord, bool, error) {
 	var rec batchRecord
-	request, _ := json.Marshal(a)
-	hash := digest(request)
+	hash := a.requestHash()
 	created := false
 	err := s.batches(true, func(all map[string]batchRecord) error {
 		if previous, ok := all[a.RunID]; ok {
@@ -257,13 +281,46 @@ func (s *proxyServer) finishBatch(rec batchRecord) error {
 	})
 }
 
+// Replays and conflicts must not depend on today's license or network.
+// Do not hold the ledger lock over a network call. If a concurrent submit
+// won the race during a failed check, return its receipt or conflict.
+func (s *proxyServer) prepareBatch(ctx context.Context, a batchArgs) (batchRecord, bool, error) {
+	if len(a.Models) > 0 {
+		rec, err := s.readBatch(a.RunID)
+		if errors.Is(err, errBatchAbsent) {
+			if failure := s.checkModels(ctx, a.Models, false); failure != nil {
+				rec, err = s.readBatch(a.RunID)
+				if errors.Is(err, errBatchAbsent) {
+					return batchRecord{}, false, failure
+				}
+			}
+		}
+		if err == nil {
+			if rec.RequestHash != a.requestHash() {
+				return batchRecord{}, false, errBatchConflict
+			}
+			return rec, false, nil
+		}
+		if !errors.Is(err, errBatchAbsent) {
+			return batchRecord{}, false, err
+		}
+	}
+	// The atomic beginBatch remains the only authority to dispatch.
+	return s.beginBatch(a)
+}
+
 func (s *proxyServer) batchSubmit(ctx context.Context, w http.ResponseWriter, m message) {
 	var a batchArgs
 	if len(m.ID) == 0 || string(m.ID) == "null" || !strictArguments(m, &a) || !a.valid() {
 		toolFailure(w, m, "invalid_argument", "Provide run_id, owner, Python code, supported machine_shape, positive timeout_seconds and valid source references. No submission was made.")
 		return
 	}
-	rec, created, err := s.beginBatch(a)
+	rec, created, err := s.prepareBatch(ctx, a)
+	if failure, ok := err.(modelCheckFailure); ok {
+		failure["run_id"] = a.RunID
+		replyJSON(w, m.ID, failure, true)
+		return
+	}
 	if errors.Is(err, errBatchConflict) {
 		toolFailure(w, m, "run_id_conflict", "That run_id is already bound to different arguments. Use local_batch_lookup. No new submission was made.")
 		return
@@ -304,6 +361,11 @@ func (s *proxyServer) batchSubmit(ctx context.Context, w http.ResponseWriter, m 
 	if rec.State != "submitted" {
 		result["error_kind"] = rec.State
 		result["error"] = "A version may already exist. Do not submit again. Use local_batch_lookup with this run_id."
+		if rec.Problem == saveConsentRequired {
+			result["error_kind"] = saveConsentRequired
+			result["user_action_required"] = true
+			result["next"] = "Kaggle reported missing consent during save. Check local_batch_lookup before any retry. The affected input is unknown. Verify each model_source with local_model_catalog and ask the user to review applicable terms on Kaggle."
+		}
 	}
 	replyJSON(w, m.ID, result, rec.State != "submitted")
 }
@@ -317,15 +379,7 @@ func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m 
 		toolFailure(w, m, "invalid_argument", "Provide the run_id used by local_batch_submit.")
 		return
 	}
-	var rec batchRecord
-	err := s.batches(false, func(all map[string]batchRecord) error {
-		var ok bool
-		rec, ok = all[a.RunID]
-		if !ok {
-			return errBatchAbsent
-		}
-		return nil
-	})
+	rec, err := s.readBatch(a.RunID)
 	if errors.Is(err, errBatchAbsent) {
 		toolFailure(w, m, "run_id_not_found", "No local receipt. This does not establish whether Kaggle has a job. Verify the proxy, state directory and notebook before submitting.")
 		return

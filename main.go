@@ -41,6 +41,7 @@ const (
 var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*/[A-Za-z0-9_-]+(?:/[1-9][0-9]*)?$`)
 
 var additions = []map[string]any{
+	modelCatalogTool,
 	kernelResultTool,
 	batchSubmitTool,
 	batchLookupTool,
@@ -516,6 +517,8 @@ func (s *proxyServer) runCommandBounded(ctx context.Context, maxBytes int, args 
 
 func (s *proxyServer) runLocal(ctx context.Context, w http.ResponseWriter, m message) {
 	switch m.Params.Name {
+	case "local_model_catalog":
+		s.modelCatalog(ctx, w, m)
 	case "local_kernel_result":
 		s.kernelResult(ctx, w, m)
 	case "local_batch_submit":
@@ -945,6 +948,9 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		s.runLocal(r.Context(), w, m)
 		return
 	}
+	if m.Method == "tools/call" && m.Params.Name == "save_notebook" && s.checkSaveModels(r.Context(), w, m) {
+		return
+	}
 	tokenBytes, err := os.ReadFile(s.resolveTokenPath())
 	token := strings.TrimSpace(string(tokenBytes))
 	if err != nil || token == "" {
@@ -1000,6 +1006,9 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			"source":      "upstream_kaggle_mcp",
 			"uncertainty": "Upstream response was truncated or failed during read; remote state is uncertain.",
 		})
+		return
+	}
+	if m.Method == "tools/call" && handleModelRead(w, m, data, resp.Header.Get("Content-Type"), resp.StatusCode) {
 		return
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1078,7 +1087,7 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		if decodeNumbers(raw, &obj) == nil {
 			if result, ok := obj["result"].(map[string]any); ok {
 				if list, ok := result["tools"].([]any); ok {
-					addAllocationGuidance(list)
+					addBridgeGuidance(list)
 					for _, t := range additions {
 						list = append(list, t)
 					}

@@ -1,6 +1,6 @@
 # Kaggle MCP ブリッジを他のエージェントから使うときの評価
 
-2026-12-21 UTC、Go 版 `0.2.5` までの実験記録。
+2026-12-21 UTC、Go 版 `0.3.0` までの実験記録。
 
 **同じ Kaggle アカウントを使う信頼済みのエージェントに、小規模な非公開バッチ実験を任せられる。** 投入前に依頼を保存し、結果の判定条件を決め、応答が不明なときに再投入を止められることが前提になる。別々の利用者への権限分離、消費時間の強制制限、開始時刻保証が必要な用途は現状の評価範囲を超える。
 
@@ -11,7 +11,7 @@
 | 呼称 | 対象 |
 | --- | --- |
 | Kaggle 公式 MCP サーバー | Kaggle が提供する [リモート MCP](https://www.kaggle.com/docs/mcp)。調査時に公式76ツール。 |
-| Kaggle MCP ブリッジ | このホストの Go 製 `kaggle-mcp-proxy`。公式 MCP に接続し、専用の10ツールと応答の補正を追加する。 |
+| Kaggle MCP ブリッジ | このホストの Go 製 `kaggle-mcp-proxy`。公式 MCP に接続し、独自の11ツールと応答の補正を追加する。 |
 | Kaggle CLI | このホストの Python 製コマンド `kaggle`。確認した2.2.5ではノートブックなどの操作と診断に使用。 |
 | Kaggle Models | [モデルの保管・配布機能](https://www.kaggle.com/docs/models)。MCP や CLI から参照できる。 |
 
@@ -45,7 +45,7 @@
 | 役割 | 必要なツール | 判断基準 |
 | --- | --- | --- |
 | 進捗確認・回収 | `local_batch_lookup`、`local_kernel_status`、`local_kernel_logs`、`local_kernel_result` | 実行 ID を引き継ぎ、同じ版のログと出力を照合する。照会失敗時は読み取りだけを再試行する。 |
-| モデル選定 | `list_models`、`list_model_variations`、`list_model_variation_versions`、`list_model_variation_version_files` | 添付する版、必要ファイル、利用条件、サイズを確認する。 |
+| モデル選定 | `local_model_catalog`。旧版の確認には `list_model_variation_versions` | 公開元、版、必要なファイル、利用条件、サイズを確認する。 |
 | 実験の投入 | 進捗確認・回収の4個と `get_accelerator_quota`、`local_batch_submit` | 計算枠、非公開設定、実行時間、コードを確認し、投入前に一意の ID と依頼を保存する。 |
 
 これはクライアントで扱うツールを選ぶための例。サーバー側の権限制御を必要とする場合、ホストに直接接続できる端末やシェルを含めて経路ごとに制限を確認する。
@@ -65,6 +65,8 @@
 接続側の更新確認には、ツール数に加えて `get_accelerator_quota` の補足と `machine_shape` の選択基準を確認する。[更新手順](experiments.md#refreshing-the-codex-app-catalog)を参照。
 
 0.2.4 を agy で試したところ、一覧をまとめて表示する途中で説明が省略された。機種選択とキュー待ち中の復旧手順は読み取れたが、引数欄の CPU 数とメモリは見落とした。0.2.5 では CPU の測定値と制限を共通説明、残枠照会、バッチ投入の各説明から読めるようにした。クライアント側でも必要なツールと引数に絞って表示するのが望ましい。
+
+0.2.5 の最終候補で agy に説明を読み直してもらい、CPU・T4・TPU の選択、待機中と応答消失時の対応、実行結果の検証、対話セッションの復旧を含む7場面で期待した判断を確認した。この試験では新しいジョブを実行していない。
 
 ### CPU 単独で利用できる範囲
 
@@ -88,6 +90,42 @@
 待機中は `check_run.py` の `timing.seconds_at_queued_observation` で受付から照会までの経過時間、出力回収後は `timing.seconds_to_script_start` で受付からスクリプト開始までの時刻差を確認できる。受付台帳がない場合は `--kernel` と `--acknowledged-at` で保存済みの版と受付時刻を渡す。保存した送信予定時刻や Kaggle の `last_run_time` では代用しない。時刻の順序が逆なら所要時間は出さない。実際に9件で照合し、台帳がある7件はコードの SHA-256 も検証した。
 
 過去の実験では12月8日に TPU を8デバイス検出し、JAX と PyTorch/XLA の両方で 2×3=6 を確認した。8台を使った並列計算やモデル推論の完了はこの診断から判断できない。12月7日の Gemma 4 実験でも TPU の事前計算に成功し、その後ジョブは `ERROR` で終了した。
+
+## Kaggle Models の検索と同意確認
+
+0.3.0 では [`local_model_catalog`](experiments.md#finding-and-attaching-kaggle-models) で必要なページだけを取得できる。検索、形式と版の選択、ファイルの確認を同じ読み取り専用ツールで行う。各行が独立した呼び出しの引数になる。
+
+| 操作 | 引数 |
+| --- | --- |
+| 新着を参照 | `{"sort_by":"PublishTime","page_size":5}` |
+| 公開元とキーワードで検索 | `{"owner":"qwen-lm","search":"Qwen","sort_by":"DownloadCount","page_size":4}` |
+| 検索結果の `ref` から版を取得 | `{"model":"qwen-lm/qwen-3-embedding","page_size":6}` |
+| 版を固定してアクセスとファイルを確認 | `{"model_source":"qwen-lm/qwen-3-embedding/transformers/0.6b/1","page_size":10}` |
+
+1回につき既定5件、最大10件。`has_more` が真なら同じ引数に `next_page_token` の値を `page_token` として渡す。次のページではなく先頭に戻った場合に備えて重複を調べる。検索結果には関連モデルも含まれる。公式の `list_model_variation_versions` では Transformers の 0.6b を指定しても先頭に GGUF の別の種類が並んだ。公開元・モデル・形式・種類を照合する。
+
+12月21日の照会で `qwen-lm` の「Qwen」は28件、`google` の「Gemma」は24件、公開元を絞らない「multilingual-e5-small」は8件。Qwen 3 Embedding は Transformers と GGUF 各3種類で、Transformers の 0.6b 第1版には重みと辞書など8ファイル、計1,207,482,003バイトがあった。必要なメモリは格納サイズだけでは決まらない。
+
+### 未同意を判別する
+
+モデルの `agreement_required` はライセンス側の要件。`READY` でもアカウントごとのアクセス状態は `unchecked`。選んだ `model_source` でもう一度照会する。
+
+| 結果 | エージェントの対応 |
+| --- | --- |
+| `access_status=files_listed` | 必要なファイルがあるか全ページを確認。実験時にはマウント先も検証する。 |
+| `error_kind=model_consent_required` | Kaggle が未同意を明示。`model_url` と対象を利用者に示して停止する。利用者本人が内容を確認して同意を選んだ後、同じ版を再照会する。代理同意は行わない。 |
+| `access_status=not_found` | 公開範囲と参照先、版を確認する。 |
+| `denied`、`authentication_required`、`unknown` | 権限・認証・照会失敗を区別する。403、通信障害、空の応答から同意の有無は判断できない。 |
+
+Gemma 3 は同意後も `agreement_required=true` のままでファイル照会に成功した。Llama 2 の PyTorch 13b 第1版は `READY` でも未同意と通知された。存在しない Gemma 3 の版を指定すると `model_not_found` になった。
+
+新規 `local_batch_submit` は重複を除いた各モデルのファイル一覧を1件ずつ、全体で最長30秒照会する。失敗すると最初の該当入力を `model_source` と0始まりの `model_index` で示す。`stage=model_access_check` と `submitted=false` ならこの呼び出しでは保存前に停止し、新規の実行 ID を消費しない。解決後は他の依頼と重複しないことを確認して同じ ID を使用できる。既存の受付記録の再取得ではアクセス確認を繰り返さない。直接の `save_notebook` も認識できる版付きモデル参照を事前確認する。保存中に `terms_consent_required` が出た場合は対象が特定できず、版が作成された可能性があるため、保存状況を先に確認する。
+
+### 応答量を抑える
+
+Qwen の先頭4件の本文は従来の経路で約49万文字だった。同じ条件で `local_model_catalog` は738文字、従来の `list_models` をブリッジ経由で呼ぶと783文字。文字数は課金トークン数と異なる。
+
+新ツールの JSON 本文は最大8 KiB。公式モデル関連の読み取り7ツールも、ブリッジ経由では大きな応答を要約するか、上限を超えたことを示すエラーを返す。`fields_omitted=true` は説明文などを省いた印。ページ内の候補を黙って切り捨てない。MCP のテキストと構造化データに同じ内容が入る場合は一方だけを処理する。Kaggle からブリッジまでの通信量や、他のツールにはこの上限は適用されない。
 
 ## Kaggle Models を使った計測
 

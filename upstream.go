@@ -70,7 +70,7 @@ func (s *proxyServer) callKaggle(ctx context.Context, name string, request any) 
 		return nil, errors.New("upstream_unavailable")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && name != modelFileTool {
 		return nil, errors.New("upstream_http_" + strconv.Itoa(resp.StatusCode))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
@@ -79,15 +79,42 @@ func (s *proxyServer) callKaggle(ctx context.Context, name string, request any) 
 	}
 	raw, ok := extractJSONRPCPayload(resp.Header.Get("Content-Type"), data)
 	var envelope struct {
-		ID    string          `json:"id"`
-		Error json.RawMessage `json:"error"`
+		ID     string          `json:"id"`
+		Error  json.RawMessage `json:"error"`
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
 	}
-	if !ok || json.Unmarshal(raw, &envelope) != nil || envelope.ID != rpcID || envelope.Error != nil {
+	valid := ok && json.Unmarshal(raw, &envelope) == nil && envelope.ID == rpcID
+	if valid && (envelope.Error != nil || envelope.Result.IsError) {
+		switch name {
+		case modelFileTool, "list_model_variations", "list_models":
+			if kind := modelErrorKind(raw); kind != "" {
+				return nil, errors.New(kind)
+			}
+		case "save_notebook":
+			if modelErrorKind(raw) == consentRequired {
+				return nil, errors.New(saveConsentRequired)
+			}
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("upstream_http_" + strconv.Itoa(resp.StatusCode))
+	}
+	if !valid || envelope.Error != nil {
 		return nil, errors.New("upstream_rpc_error")
 	}
 	obj := contentObject(raw, "application/json")
 	if obj == nil {
 		return nil, errors.New("upstream_tool_error")
+	}
+	if name == modelFileTool {
+		if kind := modelErrorText(obj["error"]); kind != "" {
+			return nil, errors.New(kind)
+		}
+		if obj["error"] != nil {
+			return nil, errors.New("upstream_tool_error")
+		}
 	}
 	return obj, nil
 }

@@ -104,6 +104,9 @@ func savedVersion(obj map[string]any) string {
 
 func saveProblem(obj map[string]any) string {
 	if v := obj["error"]; v != nil && v != "" && v != false {
+		if modelErrorText(v) == consentRequired {
+			return saveConsentRequired
+		}
 		return "save_error"
 	}
 	for _, field := range []string{
@@ -132,7 +135,16 @@ func markSaveErrors(data []byte, ct string) ([]byte, bool) {
 			IsError bool `json:"isError"`
 		} `json:"result"`
 	}
-	if !ok || decodeNumbers(raw, &response) != nil || response.Result.IsError {
+	if !ok || decodeNumbers(raw, &response) != nil {
+		return nil, false
+	}
+	if response.Result.IsError {
+		if modelErrorKind(raw) == consentRequired {
+			return withSaveWarning(raw, "application/json", map[string]any{
+				"error_kind": saveConsentRequired, "user_action_required": true,
+				"error": "Kaggle reported missing consent during save. Check for a saved version and verify each model_source with local_model_catalog before retrying.",
+			})
+		}
 		return nil, false
 	}
 	problem := saveProblem(response.Result.Structured)

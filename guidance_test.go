@@ -30,19 +30,26 @@ func TestAllocationInstructionsAcrossProtocols(t *testing.T) {
 		requireGuidance(t, reply.Result.Instructions, "Kaggle MCP bridge", "local_batch_submit", cpuGuidance, acceleratorGuidance,
 			`CPU ("None")`, "NvidiaTeslaT4", "TpuV5E8", "get_accelerator_quota", "hours",
 			"local_batch_lookup", "local_kernel_status", "local_kernel_logs", "local_kernel_result",
-			"COMPLETE", "secret", "Upstream instructions.")
+			"COMPLETE", "secret", "Upstream instructions.", "local_model_catalog", "model_consent_required")
 	}
 }
 
 func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 	fields := map[string][]string{
-		"get_accelerator_quota":       {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", cpuGuidance},
-		"create_notebook_session":     {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id"},
-		"save_notebook":               {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout"},
-		"get_notebook_session_status": {"QUEUED", "backoff", "local_kernel_status", "COMPLETE"},
-		"get_notebook_info":           {"requested", "device"},
+		"get_accelerator_quota":              {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", cpuGuidance},
+		"create_notebook_session":            {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id"},
+		"save_notebook":                      {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout", "model_consent_required"},
+		"list_models":                        {"local_model_catalog", "fields_omitted", "next_page_token"},
+		"get_model":                          {"summarized", "local_model_catalog"},
+		"list_model_variations":              {"local_model_catalog", "agreement_required", "account access"},
+		"get_model_variation":                {"summarized", "model_source"},
+		"list_model_variation_versions":      {"variation_slug", "pageSize"},
+		"list_model_variation_version_files": {"local_model_catalog", "model_consent_required", "user"},
+		"download_model_variation_version":   {"signed links", "model_sources"},
+		"get_notebook_session_status":        {"QUEUED", "backoff", "local_kernel_status", "COMPLETE"},
+		"get_notebook_info":                  {"requested", "device"},
 	}
-	if len(fields) != len(allocationGuidance) {
+	if len(fields) != len(bridgeGuidance) {
 		t.Fatal("review the set of annotated upstream tools")
 	}
 	for name, terms := range fields {
@@ -54,13 +61,13 @@ func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 				"_meta":       map[string]any{"id": json.Number("9007199254740993")},
 			}
 			before, _ := json.Marshal(tool)
-			addAllocationGuidance([]any{tool})
+			addBridgeGuidance([]any{tool})
 			description := tool["description"].(string)
 			if !strings.HasPrefix(description, "Original guidance.\n[Kaggle MCP bridge] ") {
 				t.Fatal("missing original or unattributed bridge guidance")
 			}
 			requireGuidance(t, description, terms...)
-			addAllocationGuidance([]any{tool})
+			addBridgeGuidance([]any{tool})
 			if description != tool["description"] {
 				t.Fatal("duplicated guidance")
 			}
@@ -75,7 +82,7 @@ func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 		map[string]any{"name": "unrelated", "description": "Keep this."},
 		map[string]any{"name": "local_batch_submit", "description": "Standalone."}}
 	before, _ := json.Marshal(unrelated)
-	addAllocationGuidance(unrelated)
+	addBridgeGuidance(unrelated)
 	after, _ := json.Marshal(unrelated)
 	if string(before) != string(after) {
 		t.Fatal("changed unrelated entries")
@@ -96,6 +103,9 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 		tools[a["name"].(string)] = a["description"].(string)
 	}
 	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", cpuGuidance, acceleratorGuidance)
+	requireGuidance(t, tools["local_batch_submit"], "model_consent_required", "user")
+	requireGuidance(t, fields["model_sources"].(map[string]any)["description"].(string), "local_model_catalog", "model_access_check", "model_consent_required")
+	requireGuidance(t, tools["local_model_catalog"], "model_source", "model_consent_required", "Never accept", "untrusted")
 	requireGuidance(t, cpuGuidance, `CPU ("None")`, "Observed", "4 logical CPUs", "30 GiB", "12 hours", "Weekly CPU limit unknown")
 	requireGuidance(t, acceleratorGuidance, "allowed and compatible", "prefer T4", "local trials", "queue for hours")
 	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "same version", "allocation")
