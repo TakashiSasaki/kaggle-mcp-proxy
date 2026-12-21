@@ -21,8 +21,9 @@ var (
 	batchShapes     = []string{"None", "NvidiaTeslaT4", "NvidiaL4", "NvidiaL4X1", "NvidiaTeslaA100", "NvidiaH100", "NvidiaRtxPro6000", "TpuV5E8", "TpuV6E8"}
 	runIDSchema     = map[string]any{"type": "string", "description": "Unique non-secret experiment ID chosen before sending. Include it in result.json as run_id. Reuse it only to recover this submission.", "pattern": runIDPattern.String(), "minLength": 8, "maxLength": 48}
 	batchSubmitTool = map[string]any{
-		"name":        "local_batch_submit",
-		"description": `Create and run one new private Python script. Internet off by default. Use CPU ("None") for compatible checks. Check get_accelerator_quota before GPU/TPU. Both can queue for hours. Persist the unique run_id and exact arguments first. With the same ledger a repeated ID cannot dispatch twice. No automatic retry. After uncertainty use local_batch_lookup. Never switch a pending job to another device without authorization.`,
+		"name": "local_batch_submit",
+		"description": `Run a new private Python script once. Internet off by default. ` + cpuGuidance +
+			` Check get_accelerator_quota before GPU/TPU. Both can queue for hours. Save the unique run_id and arguments first. The ledger prevents repeat dispatch for the same ID. No automatic retry. Use local_batch_lookup after uncertainty. Do not switch devices without authorization.`,
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id", "owner", "code", "machine_shape", "timeout_seconds"},
 			"properties": map[string]any{

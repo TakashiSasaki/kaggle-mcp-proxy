@@ -79,6 +79,13 @@ them. Look for `[Kaggle MCP bridge]` after the original description of
 cannot distinguish this update from the previous release. The guidance
 changes no scheduling, authorization, tool names or argument validation.
 
+From 0.2.5 the CPU measurements and session limit also appear in the
+handshake, quota and submission descriptions. A real agent missed them
+when its output truncated the middle of a large schema dump. Filter the
+catalog by exact tool name and inspect individual fields. In Python MCP
+SDK 2.3.0 use `client.instructions`, `client.server_info` and
+`tool.input_schema`. SDK 1.30.0 exposes `tool.inputSchema`.
+
 - Honor any requested hardware. For compatible small checks and aggregation
   use CPU only with `machine_shape: "None"`. Three trials exposed four
   logical CPUs and a 30 GiB memory cap. Measure the actual worker.

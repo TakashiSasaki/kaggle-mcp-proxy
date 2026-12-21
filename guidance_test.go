@@ -27,7 +27,7 @@ func TestAllocationInstructionsAcrossProtocols(t *testing.T) {
 		if !ok || json.Unmarshal(raw, &reply) != nil {
 			t.Fatal("invalid discovery response")
 		}
-		requireGuidance(t, reply.Result.Instructions, "Kaggle MCP bridge", "local_batch_submit",
+		requireGuidance(t, reply.Result.Instructions, "Kaggle MCP bridge", "local_batch_submit", cpuGuidance,
 			`CPU ("None")`, "NvidiaTeslaT4", "TpuV5E8", "get_accelerator_quota", "hours",
 			"local_batch_lookup", "local_kernel_status", "local_kernel_logs", "local_kernel_result",
 			"COMPLETE", "secret", "Upstream instructions.")
@@ -36,7 +36,7 @@ func TestAllocationInstructionsAcrossProtocols(t *testing.T) {
 
 func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 	fields := map[string][]string{
-		"get_accelerator_quota":       {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", "weekly CPU limit"},
+		"get_accelerator_quota":       {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", cpuGuidance},
 		"create_notebook_session":     {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id"},
 		"save_notebook":               {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout"},
 		"get_notebook_session_status": {"QUEUED", "backoff", "local_kernel_status", "COMPLETE"},
@@ -95,7 +95,8 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	for _, a := range additions {
 		tools[a["name"].(string)] = a["description"].(string)
 	}
-	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", "CPU", "GPU/TPU")
+	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", cpuGuidance)
+	requireGuidance(t, cpuGuidance, `CPU ("None")`, "Observed", "4 logical CPUs", "30 GiB", "12 hours", "Weekly CPU limit unknown")
 	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "same version", "allocation")
 	requireGuidance(t, tools["local_kernel_status"], "QUEUED", "timeout_seconds", "same version", "COMPLETE", "report.success")
 	requireGuidance(t, tools["local_kernel_metadata"], "request", "actual device")
