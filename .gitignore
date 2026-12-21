@@ -1,0 +1,11 @@
+# Host credentials and local environment files
+.env
+*.env
+.kaggle/
+kaggle.json
+
+# Generated Go and Python artifacts
+/kaggle-mcp-proxy
+/.venv/
+__pycache__/
+*.pyc

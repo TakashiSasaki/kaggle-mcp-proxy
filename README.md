@@ -1,8 +1,10 @@
 # Kaggle MCP proxy
 
-The proxy combines the official Kaggle MCP server with private batch submissions,
-versioned results, CLI diagnostics and interactive session recovery.
-Start with the [agent guide and experiment examples](docs/experiments.md).
+This Go bridge connects MCP clients to the [official Kaggle MCP server](https://www.kaggle.com/docs/mcp).
+It adds compact model search, private batch submissions, versioned results,
+CLI diagnostics and interactive session recovery. Start with the
+[agent guide and experiment examples](docs/experiments.md) or the
+[evaluation in Japanese](docs/agent-readiness-ja.md).
 
 ## Architecture
 
@@ -34,6 +36,7 @@ Use Kaggle CLI 2.2.5 or a release with equivalent version handling. Older client
 
 - **`local_batch_submit`** creates a private Python batch with an explicit device, a runtime limit and a caller-selected `run_id`. Internet defaults to disabled. A durable receipt prevents a repeat dispatch for that ID while the same ledger is retained.
 - **`local_batch_lookup`** recovers the receipt and checks the saved source, settings, input lists and scheduler. Use it after a disconnect. It leaves the original submission observation intact.
+- **`local_model_catalog`** searches Kaggle Models, lists variations and checks file access for a pinned version. Each page defaults to five items and has an 8 KiB JSON limit. [See the three calls and pagination examples](docs/experiments.md#finding-and-attaching-kaggle-models).
 - **`local_kernel_result`** returns a versioned JSON report up to 64 KiB. It calculates SHA-256 over the original bytes and can check `expected_run_id` and `expected_sha256`. It retrieves the signed output internally. Inspect the returned report before claiming success.
 
 The three session tools, `local_sessions_list`, `local_session_recover` and `local_session_register`, are described under [persistent interactive session records](#persistent-interactive-session-records).
@@ -90,6 +93,14 @@ For a build, set `-ldflags "-X main.version=..."`. Configure `KAGGLE_PROXY_ADDR`
 If the process fails after Kaggle accepts a creation but before the response is saved, only the intent may remain. An operation ID cannot be reconstructed from that intent: inspect Kaggle state and register a verified ID rather than resubmitting blindly. A corrupt or unwritable ledger fails closed before creation; if recording a returned operation fails, the error includes safe identifiers where available and warns against retry. Concurrent writers use an advisory file lock; do not run independent copies against different state directories for the same session workflow.
 
 ## Saved model input verification
+
+For new private batches and recognized versioned model inputs to
+`save_notebook`, the bridge checks access before saving. If Kaggle explicitly
+reports missing consent, the response includes `error_kind=model_consent_required`
+and a `model_url` for the account owner to review. Never accept terms on their
+behalf. The license flag `agreement_required` remains true even after consent.
+An error with `stage=model_access_check` and `submitted=false` means this
+call stopped before saving.
 
 For `save_notebook`, the proxy checks both field spellings for rejected model,
 dataset, kernel and competition inputs. If models were requested and Kaggle
