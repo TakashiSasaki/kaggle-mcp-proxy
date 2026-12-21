@@ -65,8 +65,16 @@ test to `local_batch_submit` from that conversation then returned
 The exact transition time and trigger are unknown.
 Check the tool names and test a read in the conversation you plan to use.
 If its catalog is still stale, try a fresh conversation. This procedure
-required no cache deletion or tunnel restart. The effect of `forceRefetch`
-alone without a prior cloud refresh was not tested.
+required no cache deletion or tunnel restart.
+
+For the subsequent 0.2.4 description update, `forceRefetch` alone left
+all ten affected tools and both argument descriptions stale, even on a
+fresh thread. After the owner refreshed the ChatGPT connection, all ten
+descriptions matched in `app/read` (use `includeTools: true`, then inspect
+`apps[].toolSummaries`) and `mcpServerStatus/list`. The two argument
+descriptions matched in the latter. That process saw the updated data
+before another forced fetch. Check the descriptions as well as counts.
+Client cache refresh and a cloud-side tool update are distinct operations.
 
 ### Choosing compute
 
@@ -80,8 +88,9 @@ cannot distinguish this update from the previous release. The guidance
 changes no scheduling, authorization, tool names or argument validation.
 
 From 0.2.5 the CPU measurements and session limit also appear in the
-handshake, quota and submission descriptions. A real agent missed them
-when its output truncated the middle of a large schema dump. Filter the
+handshake, quota and submission descriptions. The handshake and submission
+summary also give the conditional T4 recommendation. A real agent missed
+guidance when its output truncated the middle of a large schema dump. Filter the
 catalog by exact tool name and inspect individual fields. In Python MCP
 SDK 2.3.0 use `client.instructions`, `client.server_info` and
 `tool.input_schema`. SDK 1.30.0 exposes `tool.inputSchema`.

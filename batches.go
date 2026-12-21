@@ -22,8 +22,9 @@ var (
 	runIDSchema     = map[string]any{"type": "string", "description": "Unique non-secret experiment ID chosen before sending. Include it in result.json as run_id. Reuse it only to recover this submission.", "pattern": runIDPattern.String(), "minLength": 8, "maxLength": 48}
 	batchSubmitTool = map[string]any{
 		"name": "local_batch_submit",
-		"description": `Run a new private Python script once. Internet off by default. ` + cpuGuidance +
-			` Check get_accelerator_quota before GPU/TPU. Both can queue for hours. Save the unique run_id and arguments first. The ledger prevents repeat dispatch for the same ID. No automatic retry. Use local_batch_lookup after uncertainty. Do not switch devices without authorization.`,
+		"description": `Run one new private Python script. Internet off by default. ` + cpuGuidance +
+			` Check get_accelerator_quota before GPU/TPU. ` + acceleratorGuidance +
+			` Save the unique run_id and arguments first. The ledger prevents repeat dispatch for the same ID. No automatic retry. Recover via local_batch_lookup. Avoid duplicate jobs and respect hardware constraints.`,
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id", "owner", "code", "machine_shape", "timeout_seconds"},
 			"properties": map[string]any{

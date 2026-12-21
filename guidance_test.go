@@ -27,7 +27,7 @@ func TestAllocationInstructionsAcrossProtocols(t *testing.T) {
 		if !ok || json.Unmarshal(raw, &reply) != nil {
 			t.Fatal("invalid discovery response")
 		}
-		requireGuidance(t, reply.Result.Instructions, "Kaggle MCP bridge", "local_batch_submit", cpuGuidance,
+		requireGuidance(t, reply.Result.Instructions, "Kaggle MCP bridge", "local_batch_submit", cpuGuidance, acceleratorGuidance,
 			`CPU ("None")`, "NvidiaTeslaT4", "TpuV5E8", "get_accelerator_quota", "hours",
 			"local_batch_lookup", "local_kernel_status", "local_kernel_logs", "local_kernel_result",
 			"COMPLETE", "secret", "Upstream instructions.")
@@ -95,8 +95,9 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	for _, a := range additions {
 		tools[a["name"].(string)] = a["description"].(string)
 	}
-	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", cpuGuidance)
+	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", cpuGuidance, acceleratorGuidance)
 	requireGuidance(t, cpuGuidance, `CPU ("None")`, "Observed", "4 logical CPUs", "30 GiB", "12 hours", "Weekly CPU limit unknown")
+	requireGuidance(t, acceleratorGuidance, "allowed and compatible", "prefer T4", "local trials", "queue for hours")
 	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "same version", "allocation")
 	requireGuidance(t, tools["local_kernel_status"], "QUEUED", "timeout_seconds", "same version", "COMPLETE", "report.success")
 	requireGuidance(t, tools["local_kernel_metadata"], "request", "actual device")

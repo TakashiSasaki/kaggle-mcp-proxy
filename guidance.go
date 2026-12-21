@@ -6,8 +6,11 @@ import "strings"
 // CPU baseline visible in both discovery and each relevant tool summary.
 const cpuGuidance = `CPU ("None") uses no GPU/TPU quota. Observed 4 logical CPUs and 30 GiB RAM. CPU sessions last up to 12 hours. Weekly CPU limit unknown.`
 
+const acceleratorGuidance = `If both are allowed and compatible, prefer T4 for faster startup based on local trials. Either can queue for hours.`
+
 const bridgeInstructions = `Kaggle MCP bridge. Respect required hardware. ` + cpuGuidance +
-	` Use NvidiaTeslaT4 for CUDA or TpuV5E8 for TPU-ready XLA. Check get_accelerator_quota. Both can queue for hours. For private Python use local_batch_submit with a unique run_id. Recover via local_batch_lookup. Poll the same owner/notebook/version via local_kernel_status. Avoid duplicates. Even after COMPLETE verify device and outputs via local_kernel_logs and local_kernel_result. Keep signed links and Jupyter data secret.`
+	` Check get_accelerator_quota before NvidiaTeslaT4 (CUDA) or TpuV5E8 (XLA). ` + acceleratorGuidance +
+	` Use local_batch_submit for private Python and local_batch_lookup to recover run_id submissions. Poll local_kernel_status on the same owner/notebook/version. Avoid duplicates. After COMPLETE verify device and outputs via local_kernel_logs and local_kernel_result. Keep signed links and Jupyter data secret.`
 
 // Append only to matching upstream descriptions. Keep upstream text and all
 // schemas, annotations and routing intact. Quota and capacity are dynamic.
