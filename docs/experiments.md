@@ -1,5 +1,8 @@
 # Running Kaggle experiments through this proxy
 
+See the [agent evaluation in Japanese](agent-readiness-ja.md) for the
+operational boundaries, handoff tests and Kaggle Models timing results.
+
 ## Plan and acceptance criteria
 
 The December 2026 audit started with CLI 2.2.5, kagglesdk 0.1.39, and proxy
@@ -202,6 +205,16 @@ Check the computation and model independently.
 | 3 | A known nonterminal state. Check again later without submitting. |
 
 ### Model workloads
+
+To measure the cost of first use, run the [CPU mount example](../examples/model_mount.py).
+Choose a unique `RUN_ID`, set `machine_shape` to the string `None` and keep
+internet off. The default `qwen` mode takes the Qwen3-0.6B source below plus
+`google/gemma-4/transformers/gemma-4-e2b-it/1`. It samples both mounts and
+runs Qwen. Setting `INFERENCE_MODEL = "gemma"` needs only that Gemma source.
+It uses Gemma for two text forward passes and verifies the seven model files
+against the pinned reference. Timings include separate load and first-use
+stages. Digest checks come after inference to avoid warming the files first.
+Use this order only with trusted sources. Inspect the checks before using results.
 
 | Script | machine_shape | model_sources entry |
 | --- | --- | --- |
