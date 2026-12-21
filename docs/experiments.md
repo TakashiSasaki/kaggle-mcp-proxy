@@ -253,6 +253,35 @@ The 1.7B trial spent about 183 seconds checking input files before loading
 the model. The example now logs byte counts during long reads. Account for
 input time and cold starts when choosing the runtime limit.
 
+### Check mounted inputs after a handoff
+
+Save each parent run's JSON summary from `check_run.py` in your private
+experiment directory. Check its exit code, device and content. For a run
+without a receipt, supply `--kernel "$OWNER/$SLUG/$VERSION"` on that read.
+Pass the saved summary when checking the child. These are read-only calls.
+
+```sh
+umask 077
+uv run --script examples/check_run.py "$E5_ID" > "$RUN_DIR/e5.json"
+uv run --script examples/check_run.py "$QWEN_ID" --input-record "$RUN_DIR/e5.json"
+```
+
+The Qwen example reports one `e5` object. For an aggregation task, report
+an `inputs` object keyed by a label of your choice. Each entry needs the
+mounted `path` (`/kaggle/input/notebooks/owner/slug/result.json`), `run_id`,
+raw file `sha256` and boolean `success`. Repeat `--input-record FILE` for
+each parent. Use summaries you trust. The check compares each reported
+mount to exactly one caller-supplied record. It never opens reported paths
+or dispatches requests based on their contents.
+
+`input_records_match: true` means the child reported the expected file
+identities and verdicts. Two versions can have identical contents. The
+check leaves `metadata_verified` and the exit-code rules unchanged. In
+the live test both Qwen trials matched the expected E5 file and exited
+with code 1 for their strict answer checks. A separate aggregation run
+matched all four inputs and returned a true report. The client exited
+with code 2 because Kaggle omitted the notebook input versions.
+
 ## Recovery boundaries
 
 The proxy persists `batches.json` next to `sessions.json` under

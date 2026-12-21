@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 import sys
+from pathlib import Path
 
 URL = "http://127.0.0.1:8791/mcp"
 PENDING = {"QUEUED", "NEW_SCRIPT", "RUNNING", "CANCEL_REQUESTED"}
@@ -30,7 +31,50 @@ def logged_digest(run_id, logs):
     return verdict == "True", digest, int(size)
 
 
-async def inspect(call, run_id, kernel=None, sha256=None, show_report=False):
+def check_inputs(report, paths, unversioned):
+    """Compare declared mounts to local summaries. Never open a notebook-supplied path."""
+    paired = "e5" in report
+    if len(report.keys() & {"e5", "inputs"}) != 1:
+        raise Inconclusive("Expected one e5 record or one inputs object.")
+    mounts = {"e5": report["e5"]} if paired else report["inputs"]
+    if not isinstance(mounts, dict) or len(mounts) != len(paths):
+        raise Inconclusive("Provide one input record for every reported mount.")
+
+    expected = {}
+    for path in paths:
+        try:
+            record = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise Inconclusive("Cannot read an input record.") from exc
+        if (not isinstance(record, dict) or record.get("scheduler_status") != "COMPLETE"
+                or not isinstance(record.get("kernel"), str) or not VERSION.fullmatch(record["kernel"])
+                or not isinstance(record.get("run_id"), str) or not record["run_id"]
+                or not isinstance(record.get("sha256"), str) or not re.fullmatch("[a-f0-9]{64}", record["sha256"])
+                or type(record.get("report_success")) is not bool):
+            raise Inconclusive("Expected a completed check_run.py JSON summary for each input.")
+        notebook = record["kernel"].rsplit("/", 1)[0]
+        if notebook in expected:
+            raise Inconclusive("Cannot distinguish two mounts of the same notebook.")
+        expected[notebook] = record
+    if not set(unversioned) <= expected.keys():
+        raise Inconclusive("A saved notebook input has no matching record.")
+
+    # The mount path has no version. Only the caller's file identifies which
+    # version was used to obtain the expected digest. Never infer the version.
+    by_path = {f"/kaggle/input/notebooks/{k}/result.json": v for k, v in expected.items()}
+    for mount in mounts.values():
+        if not isinstance(mount, dict) or not isinstance(mount.get("path"), str):
+            raise Inconclusive("Missing notebook input path.")
+        item = by_path.pop(mount["path"], None)
+        # The Qwen example accepts only a successful E5 run. Aggregate
+        # reports can intentionally include unsuccessful model trials.
+        verdict = mount.get("success", True if paired else None)
+        if (not item or mount.get("run_id") != item["run_id"] or mount.get("sha256") != item["sha256"]
+                or verdict is not item["report_success"] or (paired and verdict is not True)):
+            raise Inconclusive("Reported input path, run ID, digest or verdict differs from its record.")
+
+
+async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, input_records=None):
     detail = {"run_id": run_id}
     if kernel is None:
         result = await call("local_batch_lookup", run_id=run_id)
@@ -81,6 +125,12 @@ async def inspect(call, run_id, kernel=None, sha256=None, show_report=False):
         raise Inconclusive("Log verdict or size differs from the report.")
     detail.update(sha256=output["sha256"], digest_source="log" if from_log else "caller",
                   report_success=success, device=report.get("device"))
+    if input_records:
+        try:
+            check_inputs(report, input_records, obs.get("kernel_sources_without_version", []))
+        except Inconclusive as exc:
+            return 2, dict(detail, input_records_match=False, error=str(exc))
+        detail.update(input_records_match=True, input_record_count=len(input_records))
     if show_report:
         detail["untrusted_report"] = report
     if not success:
@@ -118,6 +168,8 @@ def main():
     parser.add_argument("run_id", help="The run_id embedded in result.json")
     parser.add_argument("--kernel", help="Explicit owner/slug/version for jobs without a receipt")
     parser.add_argument("--sha256", help="File digest if the log lacks the example RESULT line")
+    parser.add_argument("--input-record", action="append", dest="input_records", metavar="FILE",
+                        help="Compare a saved check_run.py summary with a reported input. Repeat for each input.")
     parser.add_argument("--show-report", action="store_true", help="Include untrusted notebook JSON")
     args = parser.parse_args()
     try:
