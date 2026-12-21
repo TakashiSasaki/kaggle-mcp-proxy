@@ -99,12 +99,12 @@ func TestModelRejectionPreservesDetails(t *testing.T) {
 		if strings.HasPrefix(data, "data:") {
 			ct = "text/event-stream"
 		}
-		result, ok := markRejectedModels([]byte(data), ct)
+		result, ok := markSaveErrors([]byte(data), ct)
 		if !ok || !strings.Contains(string(result), `"isError":true`) || !strings.Contains(string(result), "may have been saved") {
 			t.Fatalf("not detected %s", result)
 		}
 	}
-	if _, ok := markRejectedModels([]byte(`{"jsonrpc":"2.0","result":{"content":[{"text":"{\"invalidModelSources\":[]}"}]}}`), "application/json"); ok {
+	if _, ok := markSaveErrors([]byte(`{"jsonrpc":"2.0","result":{"content":[{"text":"{\"invalidModelSources\":[]}"}]}}`), "application/json"); ok {
 		t.Fatal("empty rejections flagged")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -37,9 +38,12 @@ const (
 	maxResponseBodyBytes = 16 << 20
 )
 
-var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+(?:/[0-9]+)?$`)
+var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*/[A-Za-z0-9_-]+(?:/[1-9][0-9]*)?$`)
 
 var additions = []map[string]any{
+	kernelResultTool,
+	batchSubmitTool,
+	batchLookupTool,
 	{"name": "local_session_register", "description": "Register an already known Kaggle session ID and matching creation operation for recovery; does not create or change the remote session.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"session_id": map[string]any{"type": "string"}, "operation": map[string]any{"type": "string"}, "notebook": map[string]any{"type": "string"}}, "required": []string{"session_id", "operation"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": false, "idempotentHint": true, "openWorldHint": false}},
 	{"name": "local_sessions_list", "description": "List locally persisted session creation records. State is an observation, not current Kaggle state; unknown outcomes must not be blindly retried.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}},
 	{"name": "local_session_recover", "description": "Query Kaggle for a persisted session creation operation. Set include_connection only when credentials in the Jupyter connection response are needed. Does not restart, create or cancel a session.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"record_id": map[string]any{"type": "string"}, "include_connection": map[string]any{"type": "boolean"}}, "required": []string{"record_id"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true}},
@@ -51,13 +55,13 @@ var additions = []map[string]any{
 	},
 	{
 		"name":        "local_kernel_logs",
-		"description": "Read a bounded latest-tail log snapshot via Kaggle CLI (`kaggle kernels logs`). Defaults to live follow mode for up to snapshot_seconds (default 10s, which bounds only this read snapshot and never limits job runtime). Reports truncation, timeouts, empty output, and incompleteness explicitly; versioned owner/notebook/version references are rejected.",
+		"description": "Read a bounded log tail via Kaggle CLI. Prefer owner/notebook/version to avoid reading another run. Live follow defaults to 10s and bounds only this snapshot. Empty or incomplete logs do not establish job status.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"kernel": map[string]any{
 					"type":        "string",
-					"description": "owner/notebook (version suffixes are not supported)",
+					"description": "owner/notebook or owner/notebook/version (positive numeric version)",
 				},
 				"mode": map[string]any{
 					"type":        "string",
@@ -151,7 +155,7 @@ func newDefaultServer() *proxyServer {
 	return &proxyServer{
 		upstreamURL:       defaultUpstreamURL,
 		operationURL:      "https://api.kaggle.com/v1/common.OperationsService/GetOperation",
-		httpClient:        &http.Client{Timeout: defaultHTTPTimeout},
+		httpClient:        &http.Client{Timeout: defaultHTTPTimeout, CheckRedirect: rejectRedirect},
 		defaultLogTimeout: defaultLogSeconds * time.Second,
 		cliTimeout:        defaultCLITimeout,
 		defaultMaxBytes:   defaultMaxLogBytes,
@@ -328,6 +332,7 @@ func replyJSON(w http.ResponseWriter, id json.RawMessage, payload any, fail bool
 		"content": []any{map[string]any{"type": "text", "text": string(raw)}},
 		"isError": fail,
 	}
+	stampResult(res)
 	if !fail {
 		res["structuredContent"] = payload
 	}
@@ -508,8 +513,14 @@ func (s *proxyServer) runCommandBounded(ctx context.Context, maxBytes int, args 
 	return stdout, stderr, stdoutTotal, stdoutDropped, stdoutTruncated, err
 }
 
-func (s *proxyServer) runLocal(w http.ResponseWriter, m message) {
+func (s *proxyServer) runLocal(ctx context.Context, w http.ResponseWriter, m message) {
 	switch m.Params.Name {
+	case "local_kernel_result":
+		s.kernelResult(ctx, w, m)
+	case "local_batch_submit":
+		s.batchSubmit(ctx, w, m)
+	case "local_batch_lookup":
+		s.batchLookup(ctx, w, m)
 	case "local_sessions_list":
 		s.listSessions(w, m)
 	case "local_session_recover":
@@ -519,7 +530,7 @@ func (s *proxyServer) runLocal(w http.ResponseWriter, m message) {
 	case "local_kernel_logs":
 		s.runLocalLogs(w, m)
 	case "local_kernel_status":
-		s.runLocalStatus(w, m)
+		s.runLocalStatus(ctx, w, m)
 	case "local_kernel_metadata":
 		s.runLocalMetadata(w, m)
 	case "local_kernel_delete":
@@ -592,20 +603,9 @@ func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
 			Tool:        "local_kernel_logs",
 			Kernel:      a.Kernel,
 			Source:      "local_proxy_validation",
-			Error:       "Invalid kernel reference or arguments; expected owner/notebook",
+			Error:       "Invalid arguments; expected owner/notebook[/version]",
 			ErrorKind:   "invalid_argument",
 			Uncertainty: "No CLI command was executed.",
-		}, true)
-		return
-	}
-	if strings.Count(a.Kernel, "/") != 1 {
-		replyJSON(w, m.ID, localToolError{
-			Tool:        "local_kernel_logs",
-			Kernel:      a.Kernel,
-			Source:      "local_proxy_validation",
-			Error:       "Version-specific logs are not supported; pass owner/notebook",
-			ErrorKind:   "invalid_argument",
-			Uncertainty: "No CLI command was executed because CLI versioned log streaming is rejected by policy.",
 		}, true)
 		return
 	}
@@ -758,7 +758,7 @@ func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
 	replyJSON(w, m.ID, res, false)
 }
 
-func (s *proxyServer) runLocalStatus(w http.ResponseWriter, m message) {
+func (s *proxyServer) runLocalStatus(ctx context.Context, w http.ResponseWriter, m message) {
 	var a struct {
 		Kernel string `json:"kernel"`
 	}
@@ -775,24 +775,33 @@ func (s *proxyServer) runLocalStatus(w http.ResponseWriter, m message) {
 		}, true)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.cliTimeout)
+	status, failure := s.kernelStatus(ctx, a.Kernel)
+	if failure != nil {
+		replyJSON(w, m.ID, failure, true)
+		return
+	}
+	replyJSON(w, m.ID, status, false)
+}
+
+func (s *proxyServer) kernelStatus(ctx context.Context, kernel string) (normalizedKernelStatus, *localToolError) {
+	ctx, cancel := context.WithTimeout(ctx, s.cliTimeout)
 	defer cancel()
-	stdout, stderr, _, _, _, err := s.runCommandBounded(ctx, defaultMaxLogBytes, "kernels", "status", a.Kernel)
+	stdout, stderr, _, _, _, err := s.runCommandBounded(ctx, defaultMaxLogBytes, "kernels", "status", kernel)
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	if err != nil {
-		replyJSON(w, m.ID, classifyCLIError(
+		failure := classifyCLIError(
 			"local_kernel_status",
-			a.Kernel,
+			kernel,
 			"kaggle_cli_kernels_status",
 			err,
 			timedOut,
 			stdout,
 			stderr,
 			"Status query failed or timed out; remote Kaggle job state is unknown. Do not assume failure or auto-retry non-idempotent job submissions.",
-		), true)
-		return
+		)
+		return normalizedKernelStatus{}, &failure
 	}
-	replyJSON(w, m.ID, parseKernelStatusOutput(a.Kernel, stdout, stderr), false)
+	return parseKernelStatusOutput(kernel, stdout, stderr), nil
 }
 
 func (s *proxyServer) runLocalDelete(w http.ResponseWriter, m message) {
@@ -914,14 +923,6 @@ func extractJSONRPCPayload(contentType string, data []byte) ([]byte, bool) {
 	return nil, false
 }
 
-func sanitizeUpstreamSnippet(data []byte, limit int) string {
-	s := strings.TrimSpace(string(data))
-	if len(s) > limit {
-		s = s[:limit] + "...(truncated)"
-	}
-	return s
-}
-
 func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
@@ -937,8 +938,8 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if m.Method == "tools/call" && (m.Params.Name == "local_kernel_status" || m.Params.Name == "local_kernel_delete" || m.Params.Name == "local_kernel_logs" || m.Params.Name == "local_kernel_metadata" || m.Params.Name == "local_sessions_list" || m.Params.Name == "local_session_recover" || m.Params.Name == "local_session_register") {
-		s.runLocal(w, m)
+	if m.Method == "tools/call" && strings.HasPrefix(m.Params.Name, "local_") {
+		s.runLocal(r.Context(), w, m)
 		return
 	}
 	tokenBytes, err := os.ReadFile(s.resolveTokenPath())
@@ -958,7 +959,7 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.upstreamURL, bytes.NewReader(b))
+	req, err := s.upstreamRequest(r.Context(), b, token, m.Params.Name)
 	if err != nil {
 		writeJSONRPCError(w, http.StatusInternalServerError, m.ID, -32603, "failed to construct upstream request", map[string]any{
 			"source":      "local_proxy",
@@ -966,17 +967,10 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
 	for _, name := range []string{"MCP-Protocol-Version", "Mcp-Method"} {
 		if value := r.Header.Get(name); value != "" {
 			req.Header.Set(name, value)
 		}
-	}
-	if m.Method == "tools/call" && m.Params.Name != "" {
-		// Match the actual forwarded JSON-RPC tool name.
-		req.Header.Set("Mcp-Name", m.Params.Name)
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -1015,7 +1009,6 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		writeJSONRPCError(w, resp.StatusCode, m.ID, -32002, fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode), map[string]any{
 			"source":               "upstream_kaggle_mcp",
 			"upstream_http_status": resp.StatusCode,
-			"upstream_excerpt":     sanitizeUpstreamSnippet(data, 512),
 			"uncertainty":          "Upstream returned a non-2xx non-JSON-RPC HTTP response; verify job/session state before retrying non-idempotent operations.",
 		})
 		return
@@ -1045,13 +1038,25 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if m.Method == "tools/call" && m.Params.Name == "get_notebook_session_status" {
+		if s.emptyStatusFallback(r.Context(), w, m, data, resp.Header.Get("Content-Type")) {
+			return
+		}
+	}
 	if m.Method == "tools/call" && m.Params.Name == "save_notebook" {
-		if changed, ok := markRejectedModels(data, resp.Header.Get("Content-Type")); ok {
+		if changed, ok := markSaveErrors(data, resp.Header.Get("Content-Type")); ok {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(changed)
 			return
 		}
 		if changed, ok := s.verifySavedModels(m, data, resp.Header.Get("Content-Type")); ok {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(changed)
+			return
+		}
+	}
+	if m.Method == "initialize" || m.Method == "server/discover" {
+		if changed, ok := identifyProxy(data, resp.Header.Get("Content-Type")); ok {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(changed)
 			return
@@ -1067,13 +1072,16 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var obj map[string]any
-		if json.Unmarshal(raw, &obj) == nil {
+		if decodeNumbers(raw, &obj) == nil {
 			if result, ok := obj["result"].(map[string]any); ok {
 				if list, ok := result["tools"].([]any); ok {
 					for _, t := range additions {
 						list = append(list, t)
 					}
 					result["tools"] = list
+					if result["resultType"] == "complete" {
+						stampResult(result)
+					}
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(obj)
 					return
@@ -1126,5 +1134,28 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "kaggle-mcp-proxy %s\n", version) })
 	log.Printf("kaggle-mcp-proxy %s listening on %s", version, addr)
 	s := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	log.Fatal(s.ListenAndServe())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := serve(ctx, s, listener); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// Allow accepted submissions to finish recording receipts during a normal
+// service restart. A hard kill still leaves the durable intent for lookup.
+func serve(ctx context.Context, s *http.Server, listener net.Listener) error {
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.Serve(listener) }()
+	select {
+	case err := <-stopped:
+		return err
+	case <-ctx.Done():
+		drain, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		return s.Shutdown(drain)
+	}
 }

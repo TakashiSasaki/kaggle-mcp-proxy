@@ -411,7 +411,7 @@ func TestLogsTimeoutEmptyAndDisconnect(t *testing.T) {
 		}
 	})
 
-	t.Run("persisted_mode_omits_follow_flag_and_rejects_version", func(t *testing.T) {
+	t.Run("persisted_mode_and_versioned_logs", func(t *testing.T) {
 		s := setupFakeKaggle(t, "#!/bin/sh\nprintf 'args:%s\\n' \"$*\"\n")
 		_, env := callMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"local_kernel_logs","arguments":{"kernel":"owner/nb","mode":"persisted"}}}`)
 		var got logSnapshotResult
@@ -423,8 +423,12 @@ func TestLogsTimeoutEmptyAndDisconnect(t *testing.T) {
 		}
 
 		_, verEnv := callMCP(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"local_kernel_logs","arguments":{"kernel":"owner/nb/2"}}}`)
-		if !verEnv.Result.IsError {
-			t.Fatalf("expected version-specific log rejection")
+		if verEnv.Result.IsError || !strings.Contains(verEnv.Result.Content[0].Text, "kernels logs -f owner/nb/2") {
+			t.Fatalf("version not forwarded to log stream")
+		}
+		_, persisted := callMCP(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"local_kernel_logs","arguments":{"kernel":"owner/nb/2","mode":"persisted"}}}`)
+		if persisted.Result.IsError || !strings.Contains(persisted.Result.Content[0].Text, "kernels logs owner/nb/2") {
+			t.Fatalf("version not forwarded to persisted logs")
 		}
 	})
 }
@@ -595,9 +599,9 @@ func TestUpstreamProxyBehaviorComprehensive(t *testing.T) {
 		t.Fatalf("incorrect forwarded tool name: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// 3. Valid negative domain result from save_notebook is preserved without turning into proxy error
+	// 3. Preserve a domain rejection and flag it for MCP clients
 	wSaveNeg, envSave := callMCP(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_notebook","arguments":{"request":{}}}}`)
-	if wSaveNeg.Code != http.StatusOK || envSave.Error != nil || envSave.Result == nil || envSave.Result.IsError || !strings.Contains(envSave.Result.Content[0].Text, "Maximum batch GPU session count") {
+	if wSaveNeg.Code != http.StatusOK || envSave.Error != nil || envSave.Result == nil || !envSave.Result.IsError || !strings.Contains(envSave.Result.Content[0].Text, "Maximum batch GPU session count") {
 		t.Fatalf("valid negative upstream result corrupted: status=%d body=%s", wSaveNeg.Code, wSaveNeg.Body.String())
 	}
 

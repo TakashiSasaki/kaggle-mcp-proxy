@@ -28,7 +28,7 @@ func withSaveWarning(data []byte, ct string, warning map[string]any) ([]byte, bo
 		return nil, false
 	}
 	var envelope map[string]any
-	if json.Unmarshal(raw, &envelope) != nil {
+	if decodeNumbers(raw, &envelope) != nil {
 		return nil, false
 	}
 	result, ok := envelope["result"].(map[string]any)
@@ -48,14 +48,19 @@ func (s *proxyServer) verifySavedModels(m message, data []byte, ct string) ([]by
 		return nil, false
 	}
 	obj := contentObject(data, ct)
-	if obj == nil || obj["error"] != nil {
+	if obj == nil || saveProblem(obj) != "" {
 		return nil, false
 	}
 	ref, _ := obj["ref"].(string)
 	ref = strings.TrimPrefix(ref, "/code/")
-	if !kernelRef.MatchString(ref) {
+	if !kernelRef.MatchString(ref) || strings.Count(ref, "/") != 1 {
 		return withSaveWarning(data, ct, map[string]any{"error": "model input verification unavailable", "uncertainty": "Save may have succeeded, but the returned notebook reference was invalid or absent. Do not retry blindly."})
 	}
+	version := savedVersion(obj)
+	if version == "" {
+		return withSaveWarning(data, ct, map[string]any{"error": "model input verification unavailable", "uncertainty": "No positive saved version number was returned. The notebook may be running. Check before retrying."})
+	}
+	ref += "/" + version
 	dir, err := os.MkdirTemp("", "kaggle-model-check-*")
 	if err != nil {
 		return withSaveWarning(data, ct, map[string]any{"error": "model input verification unavailable", "uncertainty": "Save may have succeeded; local metadata directory could not be created. Do not retry blindly."})
@@ -69,7 +74,7 @@ func (s *proxyServer) verifySavedModels(m message, data []byte, ct string) ([]by
 	}
 	raw, readErr := os.ReadFile(filepath.Join(dir, "kernel-metadata.json"))
 	if err != nil || readErr != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &metadata) != nil {
-		return withSaveWarning(data, ct, map[string]any{"error": "model input verification unavailable", "uncertainty": "Save may have succeeded; current metadata could not be verified. Do not retry blindly."})
+		return withSaveWarning(data, ct, map[string]any{"error": "model input verification unavailable", "uncertainty": "Save may have succeeded; version metadata could not be verified. Do not retry blindly."})
 	}
 	found := map[string]bool{}
 	for _, x := range metadata.ModelSources {
@@ -82,8 +87,66 @@ func (s *proxyServer) verifySavedModels(m message, data []byte, ct string) ([]by
 		}
 	}
 	if len(missing) > 0 {
-		return withSaveWarning(data, ct, map[string]any{"error": "requested model inputs not present in current notebook metadata", "missing_model_sources": missing, "uncertainty": "The saved version may exist or be running. CLI metadata can reflect a later concurrent version; check version and inputs before retrying."})
+		return withSaveWarning(data, ct, map[string]any{"error": "requested model inputs not present in saved notebook metadata", "missing_model_sources": missing, "uncertainty": "The saved version may exist or be running. Check the returned version and inputs before retrying."})
 	}
-	// Latest metadata is an observation, not proof of exact returned version.
+	// Metadata does not prove mounted files or runtime placement.
 	return nil, false
+}
+
+func savedVersion(obj map[string]any) string {
+	for _, key := range []string{"version_number", "versionNumber"} {
+		if n := stringID(obj[key]); positiveVersion.MatchString(n) {
+			return n
+		}
+	}
+	return ""
+}
+
+func saveProblem(obj map[string]any) string {
+	if v := obj["error"]; v != nil && v != "" && v != false {
+		return "save_error"
+	}
+	for _, field := range []string{
+		"invalidModelSources", "invalid_model_sources",
+		"invalidDatasetSources", "invalid_dataset_sources",
+		"invalidKernelSources", "invalid_kernel_sources",
+		"invalidCompetitionSources", "invalid_competition_sources",
+	} {
+		if items, ok := obj[field].([]any); ok && len(items) > 0 {
+			return field
+		}
+	}
+	return ""
+}
+
+// Some saves return a domain error inside an otherwise successful MCP call.
+// Keep the upstream content, including a version that may already be running.
+func markSaveErrors(data []byte, ct string) ([]byte, bool) {
+	raw, ok := extractJSONRPCPayload(ct, data)
+	var response struct {
+		Result struct {
+			Structured map[string]any `json:"structuredContent"`
+			Content    []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if !ok || decodeNumbers(raw, &response) != nil || response.Result.IsError {
+		return nil, false
+	}
+	problem := saveProblem(response.Result.Structured)
+	for _, part := range response.Result.Content {
+		var obj map[string]any
+		if problem == "" && decodeNumbers([]byte(part.Text), &obj) == nil {
+			problem = saveProblem(obj)
+		}
+	}
+	if problem == "" {
+		return nil, false
+	}
+	return withSaveWarning(raw, "application/json", map[string]any{
+		"error": "Kaggle reported a save or input error", "error_kind": problem,
+		"uncertainty": "A notebook version may have been saved or started. Inspect its state and inputs before retrying.",
+	})
 }

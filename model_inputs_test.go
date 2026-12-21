@@ -12,7 +12,7 @@ func TestVerifySavedModelInputs(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "metadata.json")
 	bin := filepath.Join(dir, "kaggle")
-	script := "#!/bin/sh\nwhile [ \"$1\" != \"-p\" ]; do shift; done\ncp \"$MODEL_TEST_METADATA\" \"$2/kernel-metadata.json\"\n"
+	script := "#!/bin/sh\ntest \"$3\" = a/b/6 || exit 42\nwhile [ \"$1\" != \"-p\" ]; do shift; done\ncp \"$MODEL_TEST_METADATA\" \"$2/kernel-metadata.json\"\n"
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

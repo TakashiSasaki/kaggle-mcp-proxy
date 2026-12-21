@@ -21,7 +21,7 @@ import (
 
 var operationName = regexp.MustCompile(`^operations/create-kernel-session/[0-9]+$`)
 var sessionNumber = regexp.MustCompile(`^[0-9]+$`)
-var sessionLedgerMu sync.Mutex
+var stateMu sync.Mutex
 
 type sessionRecord struct {
 	ID        string `json:"record_id"`
@@ -59,9 +59,35 @@ func (s *proxyServer) readLedger(fn func(*sessionLedger) error) error {
 }
 
 func (s *proxyServer) accessLedger(write bool, fn func(*sessionLedger) error) error {
-	sessionLedgerMu.Lock()
-	defer sessionLedgerMu.Unlock()
 	path := s.ledgerPath()
+	return withStateLock(path, func() error {
+		ledger := sessionLedger{Version: 1, Sessions: []sessionRecord{}}
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			if err = json.Unmarshal(raw, &ledger); err != nil {
+				return fmt.Errorf("invalid session ledger: %w", err)
+			}
+			if ledger.Version != 1 {
+				return errors.New("unsupported session ledger version")
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if err = fn(&ledger); err != nil {
+			return err
+		}
+		if !write {
+			return nil
+		}
+		return storeJSON(path, ledger)
+	})
+}
+
+// Serialize the small state transactions across threads and processes.
+// A separate stable lock file survives atomic replacement of the state.
+func withStateLock(path string, fn func() error) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -75,29 +101,16 @@ func (s *proxyServer) accessLedger(write bool, fn func(*sessionLedger) error) er
 		return err
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	ledger := sessionLedger{Version: 1, Sessions: []sessionRecord{}}
-	raw, err := os.ReadFile(path)
-	if err == nil {
-		if err = json.Unmarshal(raw, &ledger); err != nil {
-			return fmt.Errorf("invalid session ledger: %w", err)
-		}
-		if ledger.Version != 1 {
-			return errors.New("unsupported session ledger version")
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err = fn(&ledger); err != nil {
-		return err
-	}
-	if !write {
-		return nil
-	}
-	raw, err = json.MarshalIndent(ledger, "", "  ")
+	return fn()
+}
+
+func storeJSON(path string, value any) error {
+	dir := filepath.Dir(path)
+	raw, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".sessions-*")
+	tmp, err := os.CreateTemp(dir, ".state-*")
 	if err != nil {
 		return err
 	}
@@ -171,7 +184,7 @@ func contentObject(data []byte, ct string) map[string]any {
 			IsError    bool           `json:"isError"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Result.IsError {
+	if decodeNumbers(raw, &envelope) != nil || envelope.Result.IsError {
 		return nil
 	}
 	if envelope.Result.Structured != nil {
@@ -179,7 +192,7 @@ func contentObject(data []byte, ct string) map[string]any {
 	}
 	for _, c := range envelope.Result.Content {
 		var v map[string]any
-		if json.Unmarshal([]byte(c.Text), &v) == nil {
+		if decodeNumbers([]byte(c.Text), &v) == nil {
 			return v
 		}
 	}
@@ -189,6 +202,10 @@ func stringID(v any) string {
 	switch x := v.(type) {
 	case string:
 		return x
+	case json.Number:
+		if n, err := x.Int64(); err == nil && n > 0 {
+			return x.String()
+		}
 	case float64:
 		if x > 0 && x == float64(int64(x)) {
 			return fmt.Sprintf("%.0f", x)
@@ -300,62 +317,6 @@ func (s *proxyServer) recoverSession(w http.ResponseWriter, m message) {
 		result["connection"] = obj["response"]
 	}
 	replyJSON(w, m.ID, result, false)
-}
-
-// markRejectedModels preserves the original content and reports an MCP error
-// only when Kaggle explicitly returns nonempty invalid model sources. A saved
-// version may already exist, so never suggest retrying the mutation blindly.
-func markRejectedModels(data []byte, ct string) ([]byte, bool) {
-	raw, ok := extractJSONRPCPayload(ct, data)
-	if !ok {
-		return nil, false
-	}
-	var obj map[string]any
-	if json.Unmarshal(raw, &obj) != nil {
-		return nil, false
-	}
-	result, ok := obj["result"].(map[string]any)
-	if !ok {
-		return nil, false
-	}
-	candidates := []map[string]any{}
-	if structured, ok := result["structuredContent"].(map[string]any); ok {
-		candidates = append(candidates, structured)
-	}
-	if content, ok := result["content"].([]any); ok {
-		for _, v := range content {
-			if c, ok := v.(map[string]any); ok {
-				if text, ok := c["text"].(string); ok {
-					var parsed map[string]any
-					if json.Unmarshal([]byte(text), &parsed) == nil {
-						candidates = append(candidates, parsed)
-					}
-				}
-			}
-		}
-	}
-	var rejected []any
-	for _, v := range candidates {
-		for _, key := range []string{"invalidModelSources", "invalid_model_sources"} {
-			if items, ok := v[key].([]any); ok && len(items) > 0 {
-				rejected = items
-				break
-			}
-		}
-	}
-	if len(rejected) == 0 {
-		return nil, false
-	}
-	content, _ := result["content"].([]any)
-	warning, _ := json.Marshal(map[string]any{"error": "Kaggle rejected model input sources", "invalid_model_sources": rejected, "uncertainty": "A notebook version may have been saved or started. Inspect its state and inputs before retrying."})
-	content = append(content, map[string]any{"type": "text", "text": string(warning)})
-	result["content"] = content
-	result["isError"] = true
-	encoded, err := json.Marshal(obj)
-	if err != nil {
-		return nil, false
-	}
-	return encoded, true
 }
 
 func (s *proxyServer) registerSession(w http.ResponseWriter, m message) {

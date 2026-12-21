@@ -1,0 +1,343 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func batchExample() batchArgs {
+	return batchArgs{
+		Owner: "owner", RunID: "agent-20261220-a", Shape: "NvidiaTeslaT4", Timeout: 180,
+		Code:        "print('hello-secret-marker')\n",
+		batchInputs: batchInputs{Models: []string{"google/example/transformers/test/1"}, Datasets: []string{"a/b"}, Kernels: []string{"a/c/2"}},
+	}
+}
+
+func readReceipt(t *testing.T, env mcpCallEnvelope) batchRecord {
+	t.Helper()
+	var res struct {
+		Receipt batchRecord `json:"receipt"`
+	}
+	if env.Result == nil || json.Unmarshal([]byte(env.Result.Content[0].Text), &res) != nil || res.Receipt.RunID == "" {
+		t.Fatalf("receipt missing: %+v", env)
+	}
+	return res.Receipt
+}
+
+func freshProxy(s *proxyServer) *proxyServer {
+	n := newDefaultServer()
+	n.tokenPath = s.tokenPath
+	n.statePath = s.statePath
+	n.httpClient = s.httpClient
+	n.kaggleBin = s.kaggleBin
+	return n
+}
+
+func checkSave(t *testing.T, r *http.Request, a batchArgs) string {
+	t.Helper()
+	name, p := decodeInternalCall(t, r)
+	ref, _ := p["slugNullable"].(string)
+	if name != "save_notebook" || !strings.HasPrefix(ref, a.Owner+"/mcp-") || p["newTitleNullable"] != strings.ReplaceAll(strings.TrimPrefix(ref, a.Owner+"/"), "-", " ") || p["kernelExecutionTypeNullable"] != "SaveAndRunAll" || p["isPrivateNullable"] != true || p["enableInternetNullable"] != false || p["sessionTimeoutSecondsNullable"] != float64(a.Timeout) || p["textNullable"] != a.Code || p["machineShapeNullable"] != a.Shape || p["enableGpuNullable"] != true || p["enableTpuNullable"] != false {
+		t.Errorf("unexpected save: %v", p)
+	}
+	for _, field := range []string{"modelDataSources", "datasetDataSources", "kernelDataSources"} {
+		if items, ok := p[field].([]any); !ok || len(items) != 1 {
+			t.Errorf("missing %s", field)
+		}
+	}
+	return ref
+}
+
+func TestBatchIntentConflictAndRestart(t *testing.T) {
+	a := batchExample()
+	var sends atomic.Int32
+	var ledger string
+	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+		sends.Add(1)
+		ref := checkSave(t, r, a)
+		raw, err := os.ReadFile(ledger)
+		if err != nil || !strings.Contains(string(raw), "outcome_unknown") || !strings.Contains(string(raw), ref) {
+			t.Error("intent not on disk before dispatch")
+		}
+		return fakeToolResponse(map[string]any{"ref": "/code/" + ref, "version_number": 1}), nil
+	})
+	dir := filepath.Dir(s.ledgerPath())
+	ledger = filepath.Join(dir, "batches.json")
+	body := mcpBody("local_batch_submit", a)
+	_, env := callMCP(t, s, body)
+	rec := readReceipt(t, env)
+	if env.Result.IsError || rec.State != "submitted" || rec.Version != 1 || rec.SourceHash != digest([]byte(a.Code)) || rec.InputHash != a.batchInputs.hash() {
+		t.Fatalf("bad receipt %+v", rec)
+	}
+	for path, mode := range map[string]os.FileMode{dir: 0700, ledger: 0600, ledger + ".lock": 0600} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != mode {
+			t.Errorf("bad mode %s: %v", path, err)
+		}
+	}
+	raw, _ := os.ReadFile(ledger)
+	for _, v := range []string{"hello-secret-marker", "test-kaggle-token", "google/example", "https://"} {
+		if strings.Contains(string(raw), v) {
+			t.Fatalf("payload in ledger: %s", raw)
+		}
+	}
+	// Discard the original response. Reopen without any in-memory cache.
+	s = freshProxy(s)
+	_, lookup := callMCP(t, s, mcpBody("local_batch_lookup", map[string]any{"run_id": a.RunID, "refresh": false}))
+	if readReceipt(t, lookup) != rec || strings.Contains(lookup.Result.Content[0].Text, "observation") {
+		t.Fatal("lost receipt")
+	}
+	_, again := callMCP(t, s, body)
+	if again.Result.IsError || !strings.Contains(again.Result.Content[0].Text, `"replayed":true`) || readReceipt(t, again) != rec {
+		t.Fatal("replay did not return original receipt")
+	}
+	for _, edit := range []func(*batchArgs){
+		func(a *batchArgs) { a.Code += "print(2)" }, func(a *batchArgs) { a.Timeout++ }, func(a *batchArgs) { a.Shape = "TpuV5E8" },
+		func(a *batchArgs) { a.Internet = true }, func(a *batchArgs) { a.Owner = "different" }, func(a *batchArgs) { a.Models = nil },
+	} {
+		different := a
+		edit(&different)
+		_, conflict := callMCP(t, s, mcpBody("local_batch_submit", different))
+		if !conflict.Result.IsError || !strings.Contains(conflict.Result.Content[0].Text, "run_id_conflict") {
+			t.Fatal("conflicting request was accepted")
+		}
+	}
+	if sends.Load() != 1 {
+		t.Fatalf("%d upstream requests", sends.Load())
+	}
+}
+
+func TestConcurrentBatchSubmissionsAndDisconnect(t *testing.T) {
+	a := batchExample()
+	var calls atomic.Int32
+	dispatched := make(chan struct{})
+	release := make(chan struct{})
+	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) != 1 {
+			return nil, errors.New("unexpected repeat")
+		}
+		ref := checkSave(t, r, a)
+		close(dispatched)
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("test timeout")
+		}
+		if r.Context().Err() != nil {
+			t.Error("disconnect discarded upstream receipt")
+		}
+		return fakeToolResponse(map[string]any{"ref": ref, "versionNumber": "1"}), nil
+	})
+	body := mcpBody("local_batch_submit", a)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body)).WithContext(ctx)
+		s.handler(httptest.NewRecorder(), req)
+	}()
+	select {
+	case <-dispatched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no dispatch")
+	}
+	cancel()
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, env := callMCP(t, freshProxy(s), body)
+			if !env.Result.IsError || readReceipt(t, env).State != "outcome_unknown" {
+				t.Error("duplicate claimed success during dispatch")
+			}
+		}()
+	}
+	wg.Wait()
+	close(release)
+	<-done
+	_, env := callMCP(t, freshProxy(s), body)
+	if env.Result.IsError || readReceipt(t, env).State != "submitted" || calls.Load() != 1 {
+		t.Fatal("expected a single submitted run")
+	}
+}
+
+func TestBatchFailuresBlockRepeat(t *testing.T) {
+	a := batchExample()
+	for _, scenario := range []string{"before_send", "lost_upstream_response", "upstream_http", "bad_id", "different_ref", "save_error", "rejected_inputs", "ledger_lost"} {
+		t.Run(scenario, func(t *testing.T) {
+			count := 0
+			var ledger string
+			s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+				count++
+				ref := checkSave(t, r, a)
+				obj := map[string]any{"ref": ref, "version_number": 1}
+				switch scenario {
+				case "lost_upstream_response":
+					return nil, errors.New("sensitive URL")
+				case "upstream_http":
+					return fakeHTTP(502, "sensitive URL"), nil
+				case "bad_id":
+					return fakeHTTP(200, `{"jsonrpc":"2.0","id":"other","result":{}}`), nil
+				case "different_ref":
+					obj["ref"] = "another/notebook"
+				case "save_error":
+					obj["error"] = "sensitive URL"
+				case "rejected_inputs":
+					obj["invalid_dataset_sources"] = []string{"a/b"}
+				case "ledger_lost":
+					if err := os.WriteFile(ledger, []byte("corrupt"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return fakeToolResponse(obj), nil
+			})
+			ledger = filepath.Join(filepath.Dir(s.ledgerPath()), "batches.json")
+			expect := 1
+			if scenario == "before_send" {
+				if _, created, err := s.beginBatch(a); err != nil || !created {
+					t.Fatal("cannot write intent")
+				}
+				expect = 0
+			}
+			for i := 0; i < 2; i++ {
+				w, env := callMCP(t, freshProxy(s), mcpBody("local_batch_submit", a))
+				if !env.Result.IsError || strings.Contains(w.Body.String(), "sensitive URL") {
+					t.Fatalf("unhandled %s: %s", scenario, w.Body.String())
+				}
+				if scenario == "ledger_lost" {
+					if i == 0 && !strings.Contains(w.Body.String(), "receipt_not_persisted") {
+						t.Error("missing receipt warning")
+					}
+					continue
+				}
+				entry := readReceipt(t, env)
+				if scenario == "save_error" || scenario == "rejected_inputs" {
+					if entry.State != "save_error" || entry.Version != 1 {
+						t.Errorf("lost version or error: %+v", entry)
+					}
+				} else if entry.State != "outcome_unknown" || entry.Version != 0 {
+					t.Errorf("false success: %+v", entry)
+				}
+			}
+			if count != expect {
+				t.Fatalf("got %d submissions, wanted %d", count, expect)
+			}
+		})
+	}
+}
+
+func TestBatchValidationAndCorruptState(t *testing.T) {
+	s := proxyForTest(t, func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected submission")
+		return nil, errors.New("attempted")
+	})
+	for _, edit := range []func(*batchArgs){
+		func(a *batchArgs) { a.RunID = "bad/id" }, func(a *batchArgs) { a.Owner = "../other" }, func(a *batchArgs) { a.Code = " " },
+		func(a *batchArgs) { a.Timeout = 0 }, func(a *batchArgs) { a.Shape = "Unknown" }, func(a *batchArgs) { a.Models = []string{"owner/m/tf/variant"} },
+		func(a *batchArgs) { a.Datasets = []string{"bad"} }, func(a *batchArgs) { a.Kernels = []string{"a/b/0"} },
+	} {
+		a := batchExample()
+		edit(&a)
+		_, env := callMCP(t, s, mcpBody("local_batch_submit", a))
+		if !env.Result.IsError || !strings.Contains(env.Result.Content[0].Text, "invalid_argument") {
+			t.Fatal("invalid request accepted")
+		}
+	}
+	_, env := callMCP(t, s, mcpBody("local_batch_lookup", map[string]string{"run_id": "missing-id"}))
+	if !env.Result.IsError || !strings.Contains(env.Result.Content[0].Text, "run_id_not_found") {
+		t.Error("missing lookup")
+	}
+	path := filepath.Join(filepath.Dir(s.ledgerPath()), "batches.json")
+	for _, corrupt := range []string{"broken", `{"version":1}`, `{"version":2,"batches":{}}`, `{"version":1,"batches":{"test":{}}}`, `{"version":1,"batches":{},"batches":{}}`} {
+		if err := os.WriteFile(path, []byte(corrupt), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, env := callMCP(t, s, mcpBody("local_batch_submit", batchExample()))
+		raw, err := os.ReadFile(path)
+		if err != nil || string(raw) != corrupt || !env.Result.IsError {
+			t.Error("corrupt ledger overwritten")
+		}
+	}
+}
+
+func TestBatchObserveUnknownOutcome(t *testing.T) {
+	a := batchExample()
+	var ref string
+	variant := ""
+	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+		name, req := decodeInternalCall(t, r)
+		if name != "get_notebook_info" || req["userName"] != a.Owner || req["kernelSlug"] != strings.TrimPrefix(ref, a.Owner+"/") || req["versionLabel"] != "v1" {
+			t.Errorf("unexpected reconciliation request: %s %#v", name, req)
+		}
+		meta := map[string]any{"ref": ref, "current_version_number": 1, "language": "python", "kernel_type": "script", "is_private": true, "enable_internet": false, "machine_shape": a.Shape,
+			"model_data_sources": []string{"google/example/Transformers/test/1"}, "kernel_data_sources": a.Kernels, "dataset_data_sources": a.Datasets}
+		src := a.Code
+		switch variant {
+		case "different_code":
+			src += " # changed"
+		case "different_version":
+			meta["current_version_number"] = 2
+		case "private_missing":
+			delete(meta, "is_private")
+		case "device_changed":
+			meta["machine_shape"] = "None"
+		case "inputs_changed":
+			delete(meta, "model_data_sources")
+		case "unavailable":
+			return nil, errors.New("private endpoint")
+		}
+		return fakeToolResponse(map[string]any{"metadata": meta, "blob": map[string]any{"source": src}}), nil
+	})
+	rec, _, err := s.beginBatch(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref = rec.Notebook
+	bin := filepath.Join(t.TempDir(), "kaggle")
+	s.kaggleBin = bin
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntest \"$*\" = \"kernels status "+ref+"/1\" || exit 2\necho 'nb has status \"KernelWorkerStatus.QUEUED\"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, variant = range []string{"matching", "different_code", "different_version", "private_missing", "device_changed", "inputs_changed", "unavailable"} {
+		w, env := callMCP(t, freshProxy(s), mcpBody("local_batch_lookup", map[string]string{"run_id": rec.RunID}))
+		if readReceipt(t, env) != rec || strings.Contains(w.Body.String(), "hello-secret") || strings.Contains(w.Body.String(), "private endpoint") {
+			t.Errorf("receipt changed or content exposed: %s", w.Body.String())
+		}
+		var data struct{ Observation map[string]any }
+		if json.Unmarshal(env.Result.StructuredContent, &data) != nil || data.Observation["metadata_verified"] != (variant == "matching") {
+			t.Fatalf("%s: %+v", variant, data)
+		}
+		if variant == "matching" && (data.Observation["scheduler_status"] != "QUEUED" || data.Observation["terminal"] != false) {
+			t.Fatal("missing CLI status")
+		}
+		if (variant == "different_code" || variant == "different_version" || variant == "unavailable") && data.Observation["scheduler_status"] != nil {
+			t.Fatal("linked the wrong notebook")
+		}
+	}
+}
+
+func TestBatchShapeAndPrivacy(t *testing.T) {
+	for _, shape := range batchShapes {
+		a := batchExample()
+		a.Shape = shape
+		p := a.saveRequest("owner/new-test")
+		if !a.valid() || p["isPrivateNullable"] != true || p["enableInternetNullable"] != false || p["enableGpuNullable"] != strings.HasPrefix(shape, "Nvidia") || p["enableTpuNullable"] != strings.HasPrefix(shape, "Tpu") {
+			t.Fatal("incorrect device routing", shape)
+		}
+		if (shape == "None") != (p["machineShapeNullable"] == nil) {
+			t.Fatal("incorrect CPU shape")
+		}
+	}
+}

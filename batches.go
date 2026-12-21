@@ -1,0 +1,374 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	runIDPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	ownerPattern    = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]*$`)
+	modelPattern    = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+/[1-9][0-9]*$`)
+	batchShapes     = []string{"None", "NvidiaTeslaT4", "NvidiaL4", "NvidiaL4X1", "NvidiaTeslaA100", "NvidiaH100", "NvidiaRtxPro6000", "TpuV5E8", "TpuV6E8"}
+	runIDSchema     = map[string]any{"type": "string", "description": "Unique non-secret experiment ID chosen before sending. Include it in result.json as run_id. Reuse it only to recover this submission.", "pattern": runIDPattern.String(), "minLength": 8, "maxLength": 48}
+	batchSubmitTool = map[string]any{
+		"name":        "local_batch_submit",
+		"description": "Create a NEW private Kaggle Python script and run it once. Consumes compute. Persist your run_id and exact arguments first. The same run_id cannot dispatch twice through this proxy while its ledger is retained. Use local_batch_lookup after uncertainty. No automatic retry. Internet off by default.",
+		"inputSchema": map[string]any{
+			"type": "object", "additionalProperties": false, "required": []string{"run_id", "owner", "code", "machine_shape", "timeout_seconds"},
+			"properties": map[string]any{
+				"run_id":          runIDSchema,
+				"owner":           map[string]any{"type": "string", "description": "Authenticated Kaggle username. The proxy generates a fresh notebook slug.", "pattern": ownerPattern.String()},
+				"code":            map[string]any{"type": "string", "description": "Literal Python source, including real newlines. Write a small result.json with run_id and success in /kaggle/working. No credentials.", "minLength": 1},
+				"machine_shape":   map[string]any{"type": "string", "description": "None for CPU. Allocation is not guaranteed. Verify the device in your script.", "enum": batchShapes},
+				"timeout_seconds": map[string]any{"type": "integer", "description": "Kaggle session runtime limit in seconds. Queue time is separate.", "minimum": 1, "maximum": 2147483647},
+				"enable_internet": map[string]any{"type": "boolean", "description": "Allow the notebook to access the internet (default false)."},
+				"model_sources":   map[string]any{"type": "array", "description": "Versioned owner/model/framework/variation/version references.", "items": map[string]any{"type": "string", "pattern": modelPattern.String()}},
+				"dataset_sources": map[string]any{"type": "array", "description": "Kaggle owner/dataset references.", "items": map[string]any{"type": "string"}},
+				"kernel_sources":  map[string]any{"type": "array", "description": "Kaggle owner/notebook[/version] inputs. Verify mounted artifacts independently.", "items": map[string]any{"type": "string"}},
+			},
+		},
+		"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+	}
+	batchLookupTool = map[string]any{
+		"name":        "local_batch_lookup",
+		"description": "Recover a local_batch_submit receipt by run_id, including ambiguous attempts. By default check the saved source/settings against Kaggle and query the exact version's scheduler status via CLI. No submission or cancellation.",
+		"inputSchema": map[string]any{
+			"type": "object", "additionalProperties": false, "required": []string{"run_id"},
+			"properties": map[string]any{"run_id": runIDSchema, "refresh": map[string]any{"type": "boolean", "description": "Check Kaggle now (default true). False only reads the local record."}},
+		},
+		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true},
+	}
+)
+
+type batchInputs struct {
+	Models   []string `json:"model_sources,omitempty"`
+	Datasets []string `json:"dataset_sources,omitempty"`
+	Kernels  []string `json:"kernel_sources,omitempty"`
+}
+
+type batchArgs struct {
+	RunID    string `json:"run_id"`
+	Owner    string `json:"owner"`
+	Code     string `json:"code"`
+	Shape    string `json:"machine_shape"`
+	Timeout  int32  `json:"timeout_seconds"`
+	Internet bool   `json:"enable_internet"`
+	batchInputs
+}
+
+func validRunID(id string) bool {
+	return len(id) >= 8 && len(id) <= 48 && runIDPattern.MatchString(id)
+}
+
+func (a batchArgs) valid() bool {
+	if !validRunID(a.RunID) || !ownerPattern.MatchString(a.Owner) || strings.TrimSpace(a.Code) == "" || a.Timeout <= 0 {
+		return false
+	}
+	for _, ref := range a.Models {
+		if !modelPattern.MatchString(ref) || strings.Contains(ref, "/../") || strings.Contains(ref, "/./") {
+			return false
+		}
+	}
+	for _, ref := range a.Datasets {
+		if !kernelRef.MatchString(ref) || strings.Count(ref, "/") != 1 {
+			return false
+		}
+	}
+	for _, ref := range a.Kernels {
+		if !kernelRef.MatchString(ref) {
+			return false
+		}
+	}
+	for _, shape := range batchShapes {
+		if a.Shape == shape {
+			return true
+		}
+	}
+	return false
+}
+
+func (a batchArgs) saveRequest(ref string) map[string]any {
+	_, slug, _ := strings.Cut(ref, "/")
+	req := map[string]any{
+		"slugNullable": ref, "newTitleNullable": strings.ReplaceAll(slug, "-", " "),
+		"languageNullable": "python", "kernelTypeNullable": "script", "textNullable": a.Code,
+		"kernelExecutionTypeNullable": "SaveAndRunAll", "sessionTimeoutSecondsNullable": a.Timeout,
+		"isPrivateNullable": true, "enableInternetNullable": a.Internet,
+		"enableGpuNullable": strings.HasPrefix(a.Shape, "Nvidia"), "enableTpuNullable": strings.HasPrefix(a.Shape, "Tpu"),
+	}
+	if a.Shape != "None" {
+		req["machineShapeNullable"] = a.Shape
+	}
+	if len(a.Models) > 0 {
+		req["modelDataSources"] = a.Models
+	}
+	if len(a.Datasets) > 0 {
+		req["datasetDataSources"] = a.Datasets
+	}
+	if len(a.Kernels) > 0 {
+		req["kernelDataSources"] = a.Kernels
+	}
+	return req
+}
+
+// Compare source lists independently of ordering and framework capitalization.
+// Some Kaggle responses omit the version of a kernel input. A difference
+// remains unverified instead of silently accepting the unversioned input.
+func (in batchInputs) hash() string {
+	sets := [][]string{in.Models, in.Datasets, in.Kernels}
+	for i, items := range sets {
+		items = append([]string{}, items...)
+		for j := range items {
+			items[j] = strings.ToLower(items[j])
+		}
+		sort.Strings(items)
+		sets[i] = items
+	}
+	b, _ := json.Marshal(sets)
+	return digest(b)
+}
+
+type batchRecord struct {
+	RunID       string `json:"run_id"`
+	Notebook    string `json:"notebook"`
+	Version     int    `json:"version_number,omitempty"`
+	State       string `json:"state"`
+	RequestHash string `json:"request_sha256"`
+	SourceHash  string `json:"source_sha256"`
+	InputHash   string `json:"inputs_sha256"`
+	Shape       string `json:"machine_shape"`
+	Timeout     int32  `json:"timeout_seconds"`
+	Internet    bool   `json:"enable_internet"`
+	Created     string `json:"created_at"`
+	Updated     string `json:"updated_at"`
+	Problem     string `json:"problem,omitempty"`
+}
+
+type batchLedger struct {
+	Version int                    `json:"version"`
+	Batches map[string]batchRecord `json:"batches"`
+}
+
+var errBatchConflict = errors.New("run_id conflict")
+var errBatchAbsent = errors.New("run_id not found")
+var errBatchExists = errors.New("receipt already recorded")
+
+// Only the request that durably inserts the intent can send save_notebook.
+// No lock is held during network I/O. A crash even just before sending leaves
+// a conservative outcome_unknown record that cannot be replayed as a write.
+func (s *proxyServer) batches(write bool, fn func(map[string]batchRecord) error) error {
+	path := filepath.Join(filepath.Dir(s.ledgerPath()), "batches.json")
+	return withStateLock(path, func() error {
+		var ledger batchLedger
+		raw, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			ledger = batchLedger{Version: 1, Batches: make(map[string]batchRecord)}
+		} else if err != nil || !validObject(raw) || json.Unmarshal(raw, &ledger) != nil || ledger.Version != 1 || ledger.Batches == nil {
+			return errors.New("invalid or unreadable batch ledger")
+		}
+		for key, entry := range ledger.Batches {
+			if !validRunID(key) || entry.RunID != key || !kernelRef.MatchString(entry.Notebook) ||
+				strings.Count(entry.Notebook, "/") != 1 || !hexDigest.MatchString(entry.RequestHash) || !hexDigest.MatchString(entry.SourceHash) || !hexDigest.MatchString(entry.InputHash) {
+				return errors.New("invalid batch record")
+			}
+		}
+		if err := fn(ledger.Batches); err != nil {
+			return err
+		}
+		if !write {
+			return nil
+		}
+		return storeJSON(path, ledger)
+	})
+}
+
+func (s *proxyServer) beginBatch(a batchArgs) (batchRecord, bool, error) {
+	var rec batchRecord
+	request, _ := json.Marshal(a)
+	hash := digest(request)
+	created := false
+	err := s.batches(true, func(all map[string]batchRecord) error {
+		if previous, ok := all[a.RunID]; ok {
+			if previous.RequestHash != hash {
+				return errBatchConflict
+			}
+			rec = previous
+			return errBatchExists
+		}
+		id, err := randomRecordID()
+		if err != nil {
+			return err
+		}
+		prefix := a.RunID[:min(len(a.RunID), 24)]
+		ref := a.Owner + "/mcp-" + strings.TrimRight(prefix, "-") + "-" + id[:16]
+		now := nowUTC()
+		rec = batchRecord{RunID: a.RunID, Notebook: ref, State: "outcome_unknown", Created: now, Updated: now,
+			RequestHash: hash, SourceHash: digest([]byte(a.Code)), InputHash: a.batchInputs.hash(), Shape: a.Shape, Timeout: a.Timeout, Internet: a.Internet}
+		all[a.RunID] = rec
+		created = true
+		return nil
+	})
+	if errors.Is(err, errBatchExists) {
+		return rec, false, nil
+	}
+	return rec, created, err
+}
+
+func (s *proxyServer) finishBatch(rec batchRecord) error {
+	return s.batches(true, func(all map[string]batchRecord) error {
+		before, ok := all[rec.RunID]
+		if !ok || before.RequestHash != rec.RequestHash || before.Notebook != rec.Notebook || before.State != "outcome_unknown" {
+			return errBatchConflict
+		}
+		all[rec.RunID] = rec
+		return nil
+	})
+}
+
+func (s *proxyServer) batchSubmit(ctx context.Context, w http.ResponseWriter, m message) {
+	var a batchArgs
+	if len(m.ID) == 0 || string(m.ID) == "null" || !strictArguments(m, &a) || !a.valid() {
+		toolFailure(w, m, "invalid_argument", "Provide run_id, owner, Python code, supported machine_shape, positive timeout_seconds and valid source references. No submission was made.")
+		return
+	}
+	rec, created, err := s.beginBatch(a)
+	if errors.Is(err, errBatchConflict) {
+		toolFailure(w, m, "run_id_conflict", "That run_id is already bound to different arguments. Use local_batch_lookup. No new submission was made.")
+		return
+	}
+	if err != nil {
+		toolFailure(w, m, "batch_ledger_unavailable", "Cannot persist or check the run_id. No new submission was made. Preserve existing records.")
+		return
+	}
+	if created {
+		// Once the intent is durable, a downstream disconnect must not lose
+		// the upstream receipt. The detached call has a separate hard limit.
+		send, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultHTTPTimeout)
+		defer cancel()
+		obj, callErr := s.callKaggle(send, "save_notebook", a.saveRequest(rec.Notebook))
+		ref, _ := obj["ref"].(string)
+		v, _ := strconv.Atoi(savedVersion(obj))
+		if strings.TrimPrefix(ref, "/code/") == rec.Notebook && v > 0 {
+			rec.Version = v
+			rec.State = "submitted"
+		}
+		if callErr != nil {
+			rec.Problem = callErr.Error()
+		} else if problem := saveProblem(obj); problem != "" {
+			rec.State = "save_error"
+			rec.Problem = problem
+		} else if rec.Version != 1 {
+			rec.State = "outcome_unknown"
+			rec.Problem = "unexpected_reference_or_version"
+		}
+		rec.Updated = nowUTC()
+		if err := s.finishBatch(rec); err != nil {
+			replyJSON(w, m.ID, map[string]any{"receipt": rec, "error_kind": "receipt_not_persisted", "error": "The save may have succeeded. Keep this receipt and use local_batch_lookup. Do not resubmit."}, true)
+			return
+		}
+	}
+	result := map[string]any{"receipt": rec, "replayed": !created, "application_verified": false,
+		"next": "Use local_batch_lookup with this run_id to verify the saved source and scheduler. Inspect local_kernel_result after completion."}
+	if rec.State != "submitted" {
+		result["error_kind"] = rec.State
+		result["error"] = "A version may already exist. Do not submit again. Use local_batch_lookup with this run_id."
+	}
+	replyJSON(w, m.ID, result, rec.State != "submitted")
+}
+
+func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m message) {
+	a := struct {
+		RunID   string `json:"run_id"`
+		Refresh bool   `json:"refresh"`
+	}{Refresh: true}
+	if !strictArguments(m, &a) || !validRunID(a.RunID) {
+		toolFailure(w, m, "invalid_argument", "Provide the run_id used by local_batch_submit.")
+		return
+	}
+	var rec batchRecord
+	err := s.batches(false, func(all map[string]batchRecord) error {
+		var ok bool
+		rec, ok = all[a.RunID]
+		if !ok {
+			return errBatchAbsent
+		}
+		return nil
+	})
+	if errors.Is(err, errBatchAbsent) {
+		toolFailure(w, m, "run_id_not_found", "No local receipt. This does not establish whether Kaggle has a job. Verify the proxy, state directory and notebook before submitting.")
+		return
+	}
+	if err != nil {
+		toolFailure(w, m, "batch_ledger_unavailable", "Could not read the batch ledger. Do not submit a replacement.")
+		return
+	}
+	result := map[string]any{"receipt": rec, "application_verified": false,
+		"note": "The receipt describes submission only. No job was started, retried or cancelled by this lookup."}
+	if a.Refresh {
+		result["observation"] = s.observeBatch(ctx, rec)
+	}
+	replyJSON(w, m.ID, result, false)
+}
+
+// A unique slug lets a caller inspect v1 even after a lost save response.
+// A matching read is a separate observation. Never promote it retroactively
+// to an acknowledged save, allocation, or successful computation.
+func (s *proxyServer) observeBatch(ctx context.Context, rec batchRecord) map[string]any {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	owner, slug, _ := strings.Cut(rec.Notebook, "/")
+	version := strconv.Itoa(max(1, rec.Version))
+	ref := rec.Notebook + "/" + version
+	obs := map[string]any{"kernel": ref, "observed_at": nowUTC(), "metadata_verified": false}
+	obj, err := s.callKaggle(ctx, "get_notebook_info", map[string]string{
+		"userName": owner, "kernelSlug": slug, "versionLabel": "v" + version,
+	})
+	if err != nil {
+		obs["lookup_error"] = err.Error()
+		obs["uncertainty"] = "The notebook could not be checked. Do not resubmit on this evidence."
+		return obs
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	blob, _ := obj["blob"].(map[string]any)
+	src, sourceOK := blob["source"].(string)
+	match := sourceOK && digest([]byte(src)) == rec.SourceHash
+	obs["source_match"] = match
+	if meta["ref"] != rec.Notebook || stringID(meta["current_version_number"]) != version || !match {
+		obs["uncertainty"] = "The saved reference, version or exact source could not be matched. Inspect Kaggle before taking any action."
+		return obs
+	}
+	var inputs struct {
+		Models   []string `json:"model_data_sources"`
+		Datasets []string `json:"dataset_data_sources"`
+		Kernels  []string `json:"kernel_data_sources"`
+	}
+	raw, _ := json.Marshal(meta)
+	inputMatch := json.Unmarshal(raw, &inputs) == nil && (batchInputs{inputs.Models, inputs.Datasets, inputs.Kernels}).hash() == rec.InputHash
+	settingsMatch := meta["is_private"] == true && meta["machine_shape"] == rec.Shape && meta["enable_internet"] == rec.Internet &&
+		meta["language"] == "python" && meta["kernel_type"] == "script"
+	obs["inputs_match"] = inputMatch
+	obs["settings_match"] = settingsMatch
+	obs["metadata_verified"] = inputMatch && settingsMatch
+	obs["uncertainty"] = "Only the saved source, inputs, language, privacy, internet and requested shape were compared. Verify mount hashes, the actual device and the application result."
+	if !inputMatch || !settingsMatch {
+		obs["uncertainty"] = "Saved settings or source lists differ or are incomplete. A job may be running. Inspect the version and mounted files."
+	}
+	if status, failure := s.kernelStatus(ctx, ref); failure != nil {
+		obs["status_error"] = failure.ErrorKind
+	} else {
+		obs["scheduler_status"] = status.SchedulerStatus
+		obs["terminal"] = status.Terminal
+		obs["status_source"] = status.Source
+	}
+	return obs
+}

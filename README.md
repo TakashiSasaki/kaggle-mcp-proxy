@@ -1,6 +1,8 @@
 # Kaggle MCP proxy
 
-This service gives an MCP client one endpoint for the official Kaggle MCP tools and additional local operations. Kaggle provides the upstream MCP server; the proxy forwards its tools, adds CLI-based notebook operations and maintains a local ledger for interactive session recovery.
+The proxy combines the official Kaggle MCP server with private batch submissions,
+versioned results, CLI diagnostics and interactive session recovery.
+Start with the [agent guide and experiment examples](docs/experiments.md).
 
 ## Architecture
 
@@ -10,9 +12,10 @@ MCP client (optionally through a secure tunnel)
     v
 Kaggle MCP proxy: http://127.0.0.1:8791/mcp
     |-- official tools ----------> https://www.kaggle.com/mcp
-    |-- local notebook tools ---> Kaggle CLI ---> Kaggle API
+    |-- batch and output tools -> Kaggle MCP + bounded output download
+    |-- notebook diagnostics ---> Kaggle CLI ---> Kaggle API
     |-- session recovery -------> Kaggle Operations API
-    `-- session observations --> local state directory
+    `-- batch and session records -> local state directory
 ```
 
 `tools/list` combines the upstream catalog with the proxy's `local_*` tools. For example, `get_accelerator_quota` is forwarded to the official MCP server; `local_kernel_status` runs the CLI; and `local_session_recover` uses a recorded operation name to query Kaggle directly. Session creation and cancellation remain upstream operations; the proxy records local observations around them. Its model-source verification also uses the CLI after applicable `save_notebook` calls.
@@ -27,13 +30,19 @@ The endpoint has no local authentication: any local user able to connect can inv
 
 ## Local tools and semantics
 
+Use Kaggle CLI 2.2.5 or a release with equivalent version handling. Older clients can silently read the latest run. The numeric suffix in `owner/notebook/3` becomes `v3` in the status API.
+
+- **`local_batch_submit`** creates a private Python batch with an explicit device, a runtime limit and a caller-selected `run_id`. Internet defaults to disabled. A durable receipt prevents a repeat dispatch for that ID while the same ledger is retained.
+- **`local_batch_lookup`** recovers the receipt and checks the saved source, settings, input lists and scheduler. Use it after a disconnect. It leaves the original submission observation intact.
+- **`local_kernel_result`** returns a versioned JSON report up to 64 KiB. It calculates SHA-256 over the original bytes and can check `expected_run_id` and `expected_sha256`. It retrieves the signed output internally. Inspect the returned report before claiming success.
+
 The three session tools, `local_sessions_list`, `local_session_recover` and `local_session_register`, are described under [persistent interactive session records](#persistent-interactive-session-records).
 
 - **`local_kernel_metadata`**: Reads saved notebook metadata through `kaggle kernels pull`, including accelerator settings and attached input sources. The CLI may omit an attached notebook's version; verify mounted artifact hashes independently. The tool uses a temporary directory, does not start a notebook, and does not expose or cancel session IDs.
 - **`local_kernel_status`**: Runs `kaggle kernels status <owner/notebook[/version]>` and returns machine-readable JSON (`content[0].text` and `structuredContent`) with `scheduler_status` (`QUEUED`, `NEW_SCRIPT`, `RUNNING`, `COMPLETE`, `ERROR`, `CANCEL_REQUESTED`, `CANCEL_ACKNOWLEDGED`, `UNKNOWN`), `terminal`, `application_status`, `application_verified`, `failure_message`, `source`, and `uncertainty`.
   - Scheduler `COMPLETE` only indicates the worker process exited; `application_status` remains `"unknown"` and `application_verified` remains `false` until notebook outputs and logs are verified separately.
   - Observed negative or unknown scheduler states (`ERROR`, `CANCEL_ACKNOWLEDGED`, `UNKNOWN`) are returned with `isError: false`. Only CLI invocation failures or timeouts return `isError: true` with `error_kind`, `source`, and `uncertainty`.
-- **`local_kernel_logs`**: Reads a bounded latest-tail log snapshot for `owner/notebook` (version-specific log references are rejected because CLI version handling is unreliable).
+- **`local_kernel_logs`** reads a bounded log tail for `owner/notebook[/version]`. Prefer an explicit version for both modes.
   - Defaults to `mode: "follow"` (`kaggle kernels logs -f`) for up to `snapshot_seconds` (default `10`, range `1..120`) and keeps up to `max_bytes` (default `16384`, range `256..131072`) from the **tail** of output, with optional `tail_lines` (`1..5000`).
   - `snapshot_seconds` bounds only the live log read window and never stops or limits the Kaggle job.
   - Optional `mode: "persisted"` runs `kaggle kernels logs` without `-f` for completed sessions.
@@ -44,7 +53,9 @@ The three session tools, `local_sessions_list`, `local_session_recover` and `loc
 
 ## Upstream proxy behavior
 
-- Preserves valid upstream negative or empty MCP results (such as `get_notebook_session_status` returning `{}` for queued jobs or `save_notebook` returning an application-level error object), except that detected rejected or unverified requested model inputs are surfaced as errors with uncertainty about the saved version.
+- Supports `initialize` and `server/discover`. Local tool replies include the MCP wire field `resultType: "complete"` even if the remote job is still waiting or the local call reports an error.
+- When `get_notebook_session_status` returns an empty object for an unambiguous reference, the proxy checks the CLI. A known state includes `source` and the original `upstream_status: {}`. If the CLI cannot confirm a state, the original empty result remains inconclusive.
+- A nonempty application error or rejected input from `save_notebook` becomes an MCP tool error. The response preserves upstream details for recovery.
 - Handles SSE (`text/event-stream`) and JSON responses on `tools/list`, and converts upstream transport failures, timeouts (`504`), or non-JSON-RPC HTTP errors into structured JSON-RPC errors with `source` and `uncertainty` without disclosing tokens.
 - Sets the upstream `Mcp-Name` header from the JSON-RPC tool name on `tools/call`, including when the downstream client supplies routing metadata.
 
@@ -60,9 +71,10 @@ See `examples/device_verification.py` (tested by `examples/test_device_verificat
 ## Build and test
 
 ```sh
-gofmt -w main.go main_test.go
-go test ./...
-python3 -m unittest discover -s examples
+gofmt -l *.go
+go vet ./...
+go test -race ./...
+python3 -B -m unittest discover -s examples
 ```
 
 For a build, set `-ldflags "-X main.version=..."`. Configure `KAGGLE_PROXY_ADDR` only for `127.0.0.1`. The process needs the Kaggle CLI at `~/.local/bin/kaggle`.
@@ -79,7 +91,13 @@ If the process fails after Kaggle accepts a creation but before the response is 
 
 ## Saved model input verification
 
-For `save_notebook`, explicit nonempty `invalidModelSources` / `invalid_model_sources` responses are surfaced as MCP errors with original details. When model sources were requested but no explicit rejection was returned, the proxy reads current notebook metadata with the Kaggle CLI and compares the requested model sources. Missing sources or failed verification are reported as MCP errors; **the save may already have created or started a version**, so inspect state and inputs before any retry. This check reads current metadata, not an atomic snapshot of the returned version; a concurrent save can change it. A match shows the current source list contains the requested references, not that the model actually mounted or that a version's bytes are correct. Verify the running filesystem and hash separately. No automatic resubmission occurs.
+For `save_notebook`, the proxy checks both field spellings for rejected model,
+dataset, kernel and competition inputs. If models were requested and Kaggle
+reports a save, the CLI pulls metadata for the returned version. Missing
+references, a missing version number or an unavailable check produce an MCP
+error. **A version may already exist or be running.** Check before retrying.
+For `local_batch_submit`, use `local_batch_lookup` to check the saved inputs.
+Verify mounted file hashes within the workload in both cases.
 
 ## Telegram notification helper
 
