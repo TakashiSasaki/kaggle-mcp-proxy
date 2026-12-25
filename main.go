@@ -1143,7 +1143,7 @@ func main() {
 		log.Fatal("only 127.0.0.1 is supported")
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", handler)
+	mux.HandleFunc("/mcp", withBufferedJSON(handler))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "kaggle-mcp-proxy %s\n", version) })
 	log.Printf("kaggle-mcp-proxy %s listening on %s", version, addr)
 	s := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
