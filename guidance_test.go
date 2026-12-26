@@ -37,13 +37,17 @@ func TestAllocationInstructionsAcrossProtocols(t *testing.T) {
 
 func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 	fields := map[string][]string{
+		"upload_dataset_file":                {"bytes", "local_dataset_create", "--keep-tabular"},
+		"get_dataset_info":                   {"is_private", "current_version_number", "READY", "list_dataset_files"},
+		"get_dataset_status":                 {"ownerSlug", "datasetSlug", "READY", "local_dataset_lookup", "get_dataset_info"},
+		"list_dataset_files":                 {"datasetVersionNumber", "pageToken", "SHA-256", "/kaggle/input", "dataset_sources", "datasetDataSources"},
 		"cancel_notebook_session":            {"kernelSessionId", "Jupyter", "quota"},
 		"list_notebook_session_output":       {"versionLabel", "local_kernel_logs", "local_kernel_result"},
 		"download_notebook_output":           {"versionNumber", "filePath", "signed links", "expected_run_id"},
 		"search_notebooks":                   {"PublicAndUsersPrivate", "DateCreated", "get_notebook_info"},
 		"get_accelerator_quota":              {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", "cleanup", "interactive", cpuGuidance},
-		"create_notebook_session":            {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id", "cancel_notebook_session", "machineShapeNullable", "secret", "local_batch_submit", "Jupyter client"},
-		"save_notebook":                      {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout", "model_consent_required"},
+		"create_notebook_session":            {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id", "cancel_notebook_session", "machineShapeNullable", "secret", "QuickSave", "multiple tasks", "work branch", "local_batch_submit", "Jupyter client"},
+		"save_notebook":                      {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout", "model_consent_required", "QuickSave", "datasetDataSources", "local_kernel_metadata"},
 		"list_models":                        {"local_model_catalog", "fields_omitted", "next_page_token"},
 		"get_model":                          {"summarized", "local_model_catalog"},
 		"list_model_variations":              {"local_model_catalog", "agreement_required", "account access"},
@@ -107,6 +111,9 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	for _, a := range additions {
 		tools[a["name"].(string)] = a["description"].(string)
 	}
+	requireGuidance(t, tools["local_dataset_create"], "private", "1 MiB", "SHA-256", "upload_id", "local_dataset_lookup", "QuickSave", "READY", "dataset_sources")
+	requireGuidance(t, tools["local_dataset_lookup"], "outcome_unknown", "next_read", "get_dataset_info")
+	requireGuidance(t, fields["dataset_sources"].(map[string]any)["description"].(string), "local_dataset_create", "READY", "hashes")
 	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", cpuGuidance, acceleratorGuidance)
 	requireGuidance(t, tools["local_batch_submit"], "model_consent_required", "user", "batch_gpu_session_limit", "flat arguments", "create_notebook_session", "cleanup")
 	requireGuidance(t, tools["local_sessions_list"], "record_id", "local_session_recover", "outcome_unknown")

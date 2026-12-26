@@ -3,6 +3,63 @@
 See the [agent evaluation in Japanese](agent-readiness-ja.md) for the
 operational boundaries, handoff tests and Kaggle Models timing results.
 
+## Stage private inputs before requesting compute
+
+For 1–32 small non-secret files, call `local_dataset_create` with **flat**
+arguments. Save a fresh `upload_id` before the call. This creates a new
+private Dataset using the authenticated host CLI. It cannot update an
+existing dataset, make files public or read arbitrary host paths. Use a
+dedicated folder for any client that prepares uploads. The client, MCP
+transport and Kaggle all handle these bytes. Keep credentials out.
+
+```json
+{
+  "owner": "your_kaggle_username",
+  "upload_id": "my-inputs-001",
+  "file_count": 1,
+  "files": [{
+    "name": "test.txt",
+    "encoding": "utf8",
+    "content": "hello\n",
+    "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+  }]
+}
+```
+
+- The maximum is 1 MiB decoded in total, subject to the 4 MiB HTTP
+  request limit. Each file needs a unique flat ASCII name, nonempty text
+  or padded standard `base64`, and a SHA-256 of the original bytes. The
+  count guards against clients dropping array elements.
+- For larger inputs use [Kaggle CLI dataset creation](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets.md#kaggle-datasets-create)
+  with [dataset metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets_metadata.md).
+  `kaggle datasets create --path DIR --keep-tabular --quiet` defaults to
+  private. Omit `--public`. The bridge uses the same CLI command with
+  generated metadata and license `unknown`. The official MCP
+  `upload_dataset_file` schema lacks a file content parameter.
+- A response with `receipt.state=submitted` records a matching private
+  creation acknowledgement. A CLI exit code of zero alone is insufficient.
+  After a disconnect, call `local_dataset_lookup` with just `upload_id`.
+  A retained intent prevents another write for that ID, even after a
+  restart. If the outcome is unknown, check the exact reference in
+  `receipt.dataset` before considering a new ID. A replay or a lookup returns
+  `dispatched=false`. Changed inputs for the same ID cause a conflict.
+- The proxy records IDs, timestamps, reference, state, count, size and a
+  digest under `uploads/` beside the session ledger. The digest covers
+  sorted lines of lowercase file SHA-256, two spaces, file name and LF.
+  The bridge removes temporary input files after its CLI call. Keep the
+  private receipts across upgrades. Dataset lifetime on Kaggle is separate.
+- Use `next_read.tool` and `next_read.arguments` to check
+  `get_dataset_status` with backoff. Require `READY`. Check the exact
+  `ref`, `is_private=true`, `current_version_number=1` with
+  `get_dataset_info`, then names and sizes using `list_dataset_files`.
+  These use nested `request` with `ownerSlug` and `datasetSlug`.
+- Attach `owner/dataset` via `local_batch_submit.dataset_sources` or
+  `save_notebook` with `request.datasetDataSources` and
+  `kernelExecutionTypeNullable=QuickSave` for an interactive workspace.
+  Verify the private notebook with `local_kernel_metadata`. The reference
+  may follow a later version. Check the actual files under `/kaggle/input`
+  against the original SHA-256 manifest before model inference.
+
 ## Plan and acceptance criteria
 
 The December 2026 audit started with CLI 2.2.5, kagglesdk 0.1.39, and proxy

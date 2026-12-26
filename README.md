@@ -3,7 +3,7 @@
 [GPU and TPU results and handoff (Japanese)](docs/accelerator-runs-ja.md) · [Muse Glimmer CPU results](docs/glimmer-cpu.md) · [Muse Glimmer on T4 and interactive sessions (Japanese)](docs/glimmer-t4.md)
 
 This Go bridge connects MCP clients to the [official Kaggle MCP server](https://www.kaggle.com/docs/mcp).
-It adds compact model search, private batch submissions, versioned results,
+It adds compact model search, private dataset uploads and batch submissions, versioned results,
 CLI diagnostics and interactive session recovery. Start with the
 [agent guide and experiment examples](docs/experiments.md) or the
 [evaluation in Japanese](docs/agent-readiness-ja.md).
@@ -17,9 +17,9 @@ MCP client (optionally through a secure tunnel)
 Kaggle MCP proxy: http://127.0.0.1:8791/mcp
     |-- official tools ----------> https://www.kaggle.com/mcp
     |-- batch and output tools -> Kaggle MCP + bounded output download
-    |-- notebook diagnostics ---> Kaggle CLI ---> Kaggle API
+    |-- uploads and diagnostics -> Kaggle CLI ---> Kaggle API
     |-- session recovery -------> Kaggle Operations API
-    `-- batch and session records -> local state directory
+    `-- batch, upload and session records -> local state directory
 ```
 
 `tools/list` combines the upstream catalog with the proxy's `local_*` tools. For example, `get_accelerator_quota` is forwarded to the official MCP server; `local_kernel_status` runs the CLI; and `local_session_recover` uses a recorded operation name to query Kaggle directly. Session creation and cancellation remain upstream operations; the proxy records local observations around them. Its model-source verification also uses the CLI after applicable `save_notebook` calls.
@@ -36,6 +36,8 @@ The endpoint has no local authentication: any local user able to connect can inv
 
 Use Kaggle CLI 2.2.5 or a release with equivalent version handling. Older clients can silently read the latest run. The numeric suffix in `owner/notebook/3` becomes `v3` in the status API.
 
+- **`local_dataset_create`** creates a new private Dataset from up to 32 inline inputs totaling at most 1 MiB. The CLI checks account identity. Save `upload_id` and check the count and SHA-256 for every file. [See staging and verification](docs/experiments.md#stage-private-inputs-before-requesting-compute).
+- **`local_dataset_lookup`** reads the retained receipt without uploading anything. Use `next_read` to check readiness and verify privacy, version and mounted bytes separately.
 - **`local_batch_submit`** creates a private Python batch with an explicit device, a runtime limit and a caller-selected `run_id`. Internet defaults to disabled. A durable receipt prevents a repeat dispatch for that ID while the same ledger is retained.
   - A provider message such as `Maximum batch GPU session count of 2 reached` is classified as `batch_gpu_session_limit` with `receipt.session_limit` set to 2. The receipt retains the historical error even after a slot becomes free. Check the exact version and active jobs before retrying. A weekly balance alone cannot establish session capacity.
 - **`local_batch_lookup`** recovers the receipt and checks the saved source, settings, input lists and scheduler. Use it after a disconnect. It leaves the original submission observation intact. Set `include_result: true` with the default refresh to retrieve the same version’s `result.json` when metadata matches and the scheduler reports COMPLETE. The proxy requires the receipt’s run_id. Check `result.reported_status` (success or failure for a boolean `success`, otherwise unknown) and inspect `result.report`. A skipped check returns `result_skipped`. A failed read returns `result_error` alongside the receipt. Neither outcome establishes application success.

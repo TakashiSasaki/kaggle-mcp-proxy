@@ -36,7 +36,7 @@ var (
 				"timeout_seconds": map[string]any{"type": "integer", "description": "Requested runtime in seconds including setup and model loading. Queue time is separate and may be much longer. Set a separate deadline for checking a pending job.", "minimum": 1, "maximum": 2147483647},
 				"enable_internet": map[string]any{"type": "boolean", "description": "Allow the notebook to access the internet (default false)."},
 				"model_sources":   map[string]any{"type": "array", "description": "Attach Kaggle Models offline. Use pinned owner/model/framework/variation/version references from local_model_catalog. A failed model_access_check stops before dispatch. Only model_consent_required confirms missing consent.", "items": map[string]any{"type": "string", "pattern": modelPattern.String()}},
-				"dataset_sources": map[string]any{"type": "array", "description": "Kaggle owner/dataset references.", "items": map[string]any{"type": "string"}},
+				"dataset_sources": map[string]any{"type": "array", "description": "Kaggle owner/dataset references. Use local_dataset_create for small private inputs. Confirm READY and verify file hashes in the worker. Keep model weights in model_sources.", "items": map[string]any{"type": "string"}},
 				"kernel_sources":  map[string]any{"type": "array", "description": "Kaggle owner/notebook[/version] inputs. Verify mounted artifacts independently.", "items": map[string]any{"type": "string"}},
 			},
 		},

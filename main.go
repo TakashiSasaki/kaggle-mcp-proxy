@@ -53,6 +53,8 @@ var additions = []map[string]any{
 	kernelResultTool,
 	batchSubmitTool,
 	batchLookupTool,
+	datasetCreateTool,
+	datasetLookupTool,
 	{
 		"name":        "local_session_register",
 		"description": "Import a verified creation operation and matching session_id only if absent from local_sessions_list. This saves a local record for local_session_recover. It does not start or verify remote work.",
@@ -556,6 +558,10 @@ func (s *proxyServer) runLocal(ctx context.Context, w http.ResponseWriter, m mes
 		s.modelCatalog(ctx, w, m)
 	case "local_kernel_result":
 		s.kernelResult(ctx, w, m)
+	case "local_dataset_create":
+		s.datasetCreate(ctx, w, m)
+	case "local_dataset_lookup":
+		s.datasetLookup(w, m)
 	case "local_batch_submit":
 		s.batchSubmit(ctx, w, m)
 	case "local_batch_lookup":
