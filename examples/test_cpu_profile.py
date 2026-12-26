@@ -77,8 +77,9 @@ class PrepareTests(unittest.TestCase):
         with mock.patch.object(Path, "read_text", return_value="pass\n"), self.assertRaises(ValueError):
             builder.prepare("cpu-profile", "owner", self.run_id)
 
-    def test_every_offline_payload_records_the_worker_before_model_failure(self):
-        shapes = {"cpu-profile": "None", "e5-cpu": "None", "mount-gemma": "None",
+    def test_every_payload_records_the_worker_before_model_failure(self):
+        shapes = {"glimmer-cpu": "None", "glimmer-staged": "None",
+                  "cpu-profile": "None", "e5-cpu": "None", "mount-gemma": "None",
                   "mount-qwen": "None", "qwen-0.6b": "NvidiaTeslaT4", "qwen-1.7b": "NvidiaTeslaT4",
                   "e5-tpu": "TpuV5E8", "e5-t4": "NvidiaTeslaT4"}
         self.assertEqual(set(builder.WORKLOADS), set(shapes))
@@ -86,13 +87,16 @@ class PrepareTests(unittest.TestCase):
             with self.subTest(key=key):
                 args = builder.prepare(key, "owner", self.run_id)
                 self.assertEqual(args["machine_shape"], shape)
-                self.assertIs(args["enable_internet"], False)
+                self.assertIs(args["enable_internet"], key.startswith("glimmer-"))
                 self.assertEqual(args["run_id"], self.run_id)
                 scope = {"__name__": "fixture"}
                 # Only trusted local repository templates, never content from a notebook.
                 exec(args["code"], scope)
                 self.assertEqual(scope["RUN_ID"], self.run_id)
-                if key.startswith("e5-"):
+                if key.startswith("glimmer-"):
+                    self.assertEqual(scope["LOAD_MODE"], "direct" if key == "glimmer-cpu" else "staged")
+                    self.assertEqual(args["model_sources"], [scope["SOURCE"]])
+                elif key.startswith("e5-"):
                     self.assertEqual(scope["TARGET"], shape)
                     self.assertEqual(args["model_sources"], [scope["SOURCE"]])
                 elif key.startswith("qwen-"):

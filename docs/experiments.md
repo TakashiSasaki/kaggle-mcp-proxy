@@ -218,6 +218,10 @@ can accidentally select the wrong API.
    for subsequent calls. Check `metadata_verified`, `scheduler_status` and
    `terminal`. A missing observation or `lookup_error` needs investigation.
    Use `refresh: false` to read only the local receipt.
+   With refresh enabled, `include_result: true` checks the run ID and returns
+   `result.reported_status` and `result.report` for matching metadata and COMPLETE.
+   Inspect `result_skipped` or `result_error` if no result is present.
+   For an independently known digest use the separate result call in step 6.
 5. Use `local_kernel_status` for routine polling with backoff. For example,
    start at 15 seconds and extend to several minutes in a long queue.
    For a short log snapshot call `local_kernel_logs` with the versioned
@@ -225,6 +229,9 @@ can accidentally select the wrong API.
    A bounded tail can omit the stage or digest. From 0.2.3 a whitespace-only
    snapshot has `empty: true` and `incomplete: true`. For example, the CLI
    can print one newline when no saved log exists. Raw bytes are preserved.
+   From 0.3.3 the CLI upgrade notice alone also counts as empty. The
+   optional live log reader in 0.3.5 reduces buffering of short SSE events.
+   A line can still arrive much later than its worker timestamp.
 6. Call `local_kernel_result` with the versioned reference. Supply
    `expected_run_id` and, when available, `expected_sha256` from the matching
    log or independently trusted manifest. Inspect `report.success`, the
@@ -380,8 +387,22 @@ printed `source_sha256` with `--source-sha256` to check the receipt.
 | `qwen-0.6b`, `qwen-1.7b` | T4 | 300 s | Selected Qwen3 model, no E5 input |
 | `mount-qwen` | CPU | 600 s | Qwen3-0.6B and Gemma 4 E2B IT |
 | `mount-gemma` | CPU | 1,200 s | Gemma 4 E2B IT |
+| `glimmer-cpu`, `glimmer-staged` | CPU | 1,500 s | Muse Glimmer 30B Q4_K_M, llama.cpp b13718 |
 
-All templates disable internet. The builder bundles the [CPU probe](../examples/cpu_profile.py)
+See the [CPU results and reproduction steps](glimmer-cpu.md).
+Only the two [Glimmer workloads](../examples/glimmer_cpu.py) enable internet. Each downloads
+the Ubuntu x64 runtime from GitHub and checks SHA-256 before extraction.
+The 17,306,324,000-byte text GGUF comes from a pinned third-party Kaggle
+Models input. Its size is checked, its digest is unknown. Use `glimmer-cpu` for direct loading with `--load-mode none`. The alternative `glimmer-staged` copies
+8 MiB blocks using eight threads into temporary storage and requires at
+least 1 GiB free beyond the model size. It memory-maps this temporary file
+and removes it when the temporary directory closes. Check `copy_seconds`
+and `ready_seconds` separately. The latter starts before the download.
+The two short
+greedy probes expect 東京 or 東京都 and 42. Read each answer and timing
+in `report.results`. These checks do not evaluate general accuracy.
+
+The builder bundles the [CPU probe](../examples/cpu_profile.py)
 into each script so its `result.json` includes the worker's own `cpu_profile`
 before model code runs. A probe failure in a model script records
 `cpu_profile_error` and lets the workload continue. Running a model source

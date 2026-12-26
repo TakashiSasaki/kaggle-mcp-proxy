@@ -10,12 +10,15 @@ from pathlib import Path
 
 import cpu_profile
 import e5_retrieval
+import glimmer_cpu
 import model_mount
 import qwen_generation
 
 T4 = "NvidiaTeslaT4"
 # Script, shape, session timeout, replacement constants, Kaggle Models inputs.
 WORKLOADS = {
+    "glimmer-cpu": (glimmer_cpu, "None", 1500, {}, [glimmer_cpu.SOURCE]),
+    "glimmer-staged": (glimmer_cpu, "None", 1500, {"LOAD_MODE": "staged"}, [glimmer_cpu.SOURCE]),
     "cpu-profile": (cpu_profile, "None", 180, {}, []),
     "e5-cpu": (e5_retrieval, "None", 300, {"TARGET": "None"}, [e5_retrieval.SOURCE]),
     "e5-t4": (e5_retrieval, T4, 300, {"TARGET": T4}, [e5_retrieval.SOURCE]),
@@ -67,7 +70,7 @@ def prepare(workload, owner, run_id):
         source = with_profile(source)
     compile(source, "run.py", "exec")
     request = dict(run_id=run_id, owner=owner, code=source, machine_shape=shape,
-                   timeout_seconds=timeout, enable_internet=False)
+                   timeout_seconds=timeout, enable_internet=module is glimmer_cpu)
     if models:
         request["model_sources"] = list(models)
     return request
