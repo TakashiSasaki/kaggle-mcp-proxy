@@ -30,14 +30,19 @@ func TestAllocationInstructionsAcrossProtocols(t *testing.T) {
 		requireGuidance(t, reply.Result.Instructions, "Kaggle MCP bridge", "local_batch_submit", cpuGuidance, acceleratorGuidance,
 			`CPU ("None")`, "NvidiaTeslaT4", "TpuV5E8", "get_accelerator_quota", "hours",
 			"local_batch_lookup", "local_kernel_status", "local_kernel_logs", "local_kernel_result",
-			"COMPLETE", "secret", "Upstream instructions.", "local_model_catalog", "model_consent_required")
+			"COMPLETE", "secret", "Upstream instructions.", "local_model_catalog", "model_consent_required",
+			"flat arguments", "nested request", "create_notebook_session", "local_sessions_list", "local_session_recover", "cancel_notebook_session")
 	}
 }
 
 func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 	fields := map[string][]string{
+		"cancel_notebook_session":            {"kernelSessionId", "Jupyter", "quota"},
+		"list_notebook_session_output":       {"versionLabel", "local_kernel_logs", "local_kernel_result"},
+		"download_notebook_output":           {"versionNumber", "filePath", "signed links", "expected_run_id"},
+		"search_notebooks":                   {"PublicAndUsersPrivate", "DateCreated", "get_notebook_info"},
 		"get_accelerator_quota":              {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", cpuGuidance},
-		"create_notebook_session":            {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id"},
+		"create_notebook_session":            {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id", "cancel_notebook_session", "machineShapeNullable", "secret", "local_batch_submit", "Jupyter client"},
 		"save_notebook":                      {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout", "model_consent_required"},
 		"list_models":                        {"local_model_catalog", "fields_omitted", "next_page_token"},
 		"get_model":                          {"summarized", "local_model_catalog"},
@@ -103,7 +108,22 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 		tools[a["name"].(string)] = a["description"].(string)
 	}
 	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", cpuGuidance, acceleratorGuidance)
-	requireGuidance(t, tools["local_batch_submit"], "model_consent_required", "user")
+	requireGuidance(t, tools["local_batch_submit"], "model_consent_required", "user", "batch_gpu_session_limit", "flat arguments", "create_notebook_session", "cleanup")
+	requireGuidance(t, tools["local_sessions_list"], "record_id", "local_session_recover", "outcome_unknown")
+	requireGuidance(t, tools["local_session_register"], "session_id", "local_sessions_list", "operation")
+	requireGuidance(t, tools["local_session_recover"], "operation_error", "Jupyter", "cancel_notebook_session", "secret")
+	requireGuidance(t, tools["local_kernel_logs"], "persisted", "follow", "incomplete", "local_kernel_result")
+	requireGuidance(t, tools["local_kernel_delete"], "irreversible", "entire notebook", "cancel_notebook_session")
+	requireGuidance(t, tools["local_model_catalog"], "local_batch_submit.model_sources")
+	requireGuidance(t, tools["local_batch_lookup"], "next_read", "result_requested", "include_result")
+	requireGuidance(t, fields["code"].(map[string]any)["description"].(string), "result.json", "started", "finished", "SHA-256")
+	requireGuidance(t, shape["description"].(string), "FP16", "FP32", "BF16")
+	for name, description := range tools {
+		if len(description) > 900 {
+			t.Errorf("%s: keep per-tool guidance compact", name)
+		}
+	}
+
 	requireGuidance(t, fields["model_sources"].(map[string]any)["description"].(string), "local_model_catalog", "model_access_check", "model_consent_required")
 	requireGuidance(t, tools["local_model_catalog"], "model_source", "model_consent_required", "Never accept", "untrusted")
 	requireGuidance(t, cpuGuidance, `CPU ("None")`, "Observed", "4 logical CPUs", "30 GiB", "12 hours", "Weekly CPU limit unknown")

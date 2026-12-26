@@ -4,19 +4,23 @@ import "strings"
 
 // A client may truncate tools/list in the middle of a schema. Keep the
 // CPU baseline visible in both discovery and each relevant tool summary.
-const cpuGuidance = `CPU ("None") uses no GPU/TPU quota. Observed 4 logical CPUs and 30 GiB RAM. CPU sessions last up to 12 hours. Weekly CPU limit unknown.`
+const cpuGuidance = `CPU ("None") uses no GPU/TPU quota. Observed 4 logical CPUs and 30 GiB RAM. Up to 12 hours/session. Weekly CPU limit unknown.`
 
-const acceleratorGuidance = `If both are allowed and compatible, prefer T4 for faster startup based on local trials. Either can queue for hours. One TpuV5E8 E5 run started over 30 hours after acknowledgement.`
+const acceleratorGuidance = `If both are allowed and compatible, prefer T4 for startup based on local trials. Both can queue for hours. One TPU script started 30+ hours after acknowledgement.`
 
 const bridgeInstructions = `Kaggle MCP bridge. Respect required hardware. ` + cpuGuidance +
 	` Check get_accelerator_quota before NvidiaTeslaT4 (CUDA) or TpuV5E8 (XLA). ` + acceleratorGuidance +
 	` Prefer local_model_catalog for compact Kaggle Models search, pinned references and access checks. On model_consent_required ask the user to review the terms.` +
-	` Use local_batch_submit for private Python and local_batch_lookup to recover run_id submissions. Poll local_kernel_status on the same owner/notebook/version. Avoid duplicates. After COMPLETE inspect result.reported_status via local_batch_lookup with include_result=true or follow next_read if omitted. Verify device and outputs via local_kernel_logs and local_kernel_result. Keep signed links and Jupyter data secret.`
+	` Use flat arguments for local_* tools and nested request for official tools. Choose local_batch_submit for unattended private Python or create_notebook_session for interactive Jupyter with a trusted client. Avoid duplicates. For interactive work save the session ID, recover via local_sessions_list and local_session_recover, and always clean up via cancel_notebook_session. Keep signed links and Jupyter data secret. For batches use local_batch_lookup with run_id. Poll local_kernel_status on the same owner/notebook/version. After COMPLETE inspect result.reported_status via local_batch_lookup with include_result=true or follow next_read if omitted. Verify device and outputs via local_kernel_logs and local_kernel_result.`
 
 // Append only to matching upstream descriptions. Keep upstream text and all
 // schemas, annotations and routing intact. Quota and capacity are dynamic.
 var bridgeGuidance = map[string]string{
-	"get_accelerator_quota":              `Check time_used, time_reserved, total_time_allowed and quota_refresh_time. Remaining time and zero reservations do not guarantee a free session slot, worker or start time. For a CPU-only local_batch_submit, set machine_shape to "None". ` + cpuGuidance,
+	"cancel_notebook_session":            `Stop only your verified session using numeric request.kernelSessionId from creation. Never infer it from a notebook ID, version or record_id. Delete your Jupyter kernel first if possible. Cancellation acknowledgement does not prove immediate quota release.`,
+	"list_notebook_session_output":       `Use request.userName, kernelSlug and versionLabel (e.g. v1). An empty listing during a run is inconclusive. For live progress use local_kernel_logs. Read small JSON outputs with local_kernel_result.`,
+	"download_notebook_output":           `Use request.ownerSlug, kernelSlug, versionNumber (integer) and filePath. Keep signed links secret. Prefer local_kernel_result for a small result.json with expected_run_id and expected_sha256.`,
+	"search_notebooks":                   `To reconcile a save, use request.userNullable, group=PublicAndUsersPrivate and sortBy=DateCreated. Check the exact slug and version via get_notebook_info. Absence from a page alone does not justify resubmission.`,
+	"get_accelerator_quota":              `Send {"request":{}}. Check time_used, time_reserved, total_time_allowed and quota_refresh_time. Zero reserved does not guarantee a free session slot. Queued GPU batches can occupy slots. Reconcile existing runs via local_batch_lookup.` + ` ` + cpuGuidance,
 	"save_notebook":                      `For a new private Python batch prefer local_batch_submit for run_id recovery. Direct saves can duplicate work. For CPU-only runs disable both GPU and TPU and omit the accelerator shape. For accelerators check get_accelerator_quota and match the GPU or TPU flag to the requested shape. Queue time is separate from the session timeout. Verify the actual device in the worker. Recognized pinned model inputs are checked before saving. On model_consent_required ask the user to review terms on Kaggle.`,
 	"list_models":                        `Prefer local_model_catalog for compact owner and text searches. Large responses omit model cards and usage text. Check fields_omitted and next_page_token.`,
 	"get_model":                          `Large model cards are summarized. Use local_model_catalog with model set to owner/model to list variations.`,
@@ -25,9 +29,9 @@ var bridgeGuidance = map[string]string{
 	"list_model_variation_versions":      `Check each row's owner, model, framework and variation_slug. A page can include other variations. Reduce pageSize if too large.`,
 	"list_model_variation_version_files": `For a compact file and permission check use local_model_catalog with model_source. Only model_consent_required confirms missing consent. Ask the user to review terms on Kaggle.`,
 	"download_model_variation_version":   `Keep signed links private. Use local_model_catalog to check access and mount model_sources without transferring weights to the client.`,
-	"create_notebook_session":            `Interactive sessions can consume compute. Check get_accelerator_quota before GPU/TPU. A requested machine shape or operation ID does not confirm allocation. If pending or disconnected use local_sessions_list, then local_session_recover with record_id when an operation is available. Avoid starting a duplicate session.`,
-	"get_notebook_session_status":        `Use versionLabel such as v1. QUEUED can last hours even with quota. Recheck the same version with backoff using local_kernel_status. An empty response leaves status unknown. Avoid resubmitting. Verify device and application output after COMPLETE.`,
-	"get_notebook_info":                  `Saved accelerator flags and machine shape show what was requested. Check local_kernel_status for scheduling and verify the device used for computation in logs or outputs.`,
+	"create_notebook_session":            `Start interactive Jupyter on an existing notebook. For unattended scripts prefer local_batch_submit. Check get_accelerator_quota and exclude duplicates first. Set request.slug=owner/notebook and machineShapeNullable (e.g. NvidiaTeslaT4). Save metadata.kernelSessionId. Match the operation in local_sessions_list and pass its record_id to local_session_recover. A trusted Jupyter client must execute the code and verify devices and mounts. Keep URLs secret. Delete your kernel and call cancel_notebook_session for this session even after failure.`,
+	"get_notebook_session_status":        `Pass request.userName, kernelSlug and versionLabel (e.g. v1). For QUEUED use local_kernel_status on the same version with backoff. An empty result is inconclusive. After COMPLETE verify the device and outputs with local_kernel_result.`,
+	"get_notebook_info":                  `Use request.userName, kernelSlug and versionLabel (e.g. v1). Check the saved source and inputs. Flags describe requested hardware. Verify the actual device in the worker and check local_kernel_status separately.`,
 }
 
 func addBridgeGuidance(list []any) {

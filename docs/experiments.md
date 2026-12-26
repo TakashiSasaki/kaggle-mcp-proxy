@@ -78,6 +78,27 @@ Client cache refresh and a cloud-side tool update are distinct operations.
 
 ### Choosing compute
 
+Pick the execution mode before reserving a worker. Both modes use this
+proxy. Local tools take flat arguments. Official Kaggle tools use a nested
+`request`. The descriptions cross-reference the two workflows from 0.3.8.
+
+| Need | Start | Resume or verify | Finish |
+| --- | --- | --- | --- |
+| Unattended private Python, preserved version and output | Save the exact request, call `local_batch_submit` once | `local_batch_lookup` with the same `run_id`, then `local_kernel_status` with the exact version | Verify the log and report after COMPLETE |
+| Live code on an existing notebook with a trusted Jupyter client | Check mounts, quota and other jobs, then `create_notebook_session` | Match the returned operation and notebook in `local_sessions_list`, then use its `record_id` in `local_session_recover` | Retrieve the result, delete your Jupyter kernel and call `cancel_notebook_session` for your verified session, even on exceptions |
+
+Interactive creation starts a session. You must still connect to Jupyter
+and execute code. Keep connection details including URL paths in memory.
+Use `include_connection` only inside the trusted client. Do not paste its
+response into a chat, log or issue. Check actual devices and mounted files
+inside the worker. A cancellation acknowledgement can precede quota release.
+
+If a save reports `batch_gpu_session_limit` or `batch_tpu_session_limit`,
+check `receipt.problem`, `session_limit` and any saved version. A queued
+batch can occupy a slot even when accelerator time used and reserved
+are both zero. Reconcile the exact run and avoid duplicate computation
+before considering another mode. Do not use `local_kernel_delete` for cleanup.
+
 From 0.2.4, handshake instructions summarize hardware selection. The
 `tools/list` descriptions include the same decisions where agents act on
 them. Look for `[Kaggle MCP bridge]` after the original description of
@@ -221,6 +242,8 @@ can accidentally select the wrong API.
    With refresh enabled, `include_result: true` checks the run ID and returns
    `result.reported_status` and `result.report` for matching metadata and COMPLETE.
    Inspect `result_skipped` or `result_error` if no result is present.
+   An older connector can drop `include_result`. If `result_requested` is
+   false, inspect `next_read` and use the indicated version and run ID.
    For an independently known digest use the separate result call in step 6.
 5. Use `local_kernel_status` for routine polling with backoff. For example,
    start at 15 seconds and extend to several minutes in a long queue.
@@ -351,7 +374,11 @@ acknowledgement (`acknowledged_at` from a submitted receipt or the caller)
 and the worker's reported `script_started_at`. For `QUEUED`,
 `seconds_at_queued_observation` gives the age at that read. A verified
 result with a valid `started` timestamp can yield `seconds_to_script_start`.
-Neither number measures VM allocation time. Clocks can differ, worker
+The interval from `started` to `finished` gives `script_seconds`.
+The same worker fields appear in `reported_timing` on `local_kernel_result`
+and `result.reported_timing` on a successful result read through
+`local_batch_lookup`. Only an acknowledged batch supplies the start delay
+in the proxy. No interval measures exact allocation time. Clocks can differ, worker
 timestamps can have one-second resolution, and startup includes other work.
 An inverted time order produces `clock_order_inconsistent` and no duration.
 The client performs a single check and never schedules another.

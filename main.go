@@ -53,9 +53,31 @@ var additions = []map[string]any{
 	kernelResultTool,
 	batchSubmitTool,
 	batchLookupTool,
-	{"name": "local_session_register", "description": "Register an already known Kaggle session ID and matching creation operation for recovery; does not create or change the remote session.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"session_id": map[string]any{"type": "string"}, "operation": map[string]any{"type": "string"}, "notebook": map[string]any{"type": "string"}}, "required": []string{"session_id", "operation"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": false, "idempotentHint": true, "openWorldHint": false}},
-	{"name": "local_sessions_list", "description": "List locally persisted session creation records. State is an observation, not current Kaggle state; unknown outcomes must not be blindly retried.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}},
-	{"name": "local_session_recover", "description": "Query Kaggle for a persisted session creation operation. Set include_connection only when credentials in the Jupyter connection response are needed. Does not restart, create or cancel a session.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"record_id": map[string]any{"type": "string"}, "include_connection": map[string]any{"type": "boolean"}}, "required": []string{"record_id"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true}},
+	{
+		"name":        "local_session_register",
+		"description": "Import a verified creation operation and matching session_id only if absent from local_sessions_list. This saves a local record for local_session_recover. It does not start or verify remote work.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"session_id": map[string]any{"type": "string", "description": "Numeric kernelSessionId as a string. Never guess it from a notebook ID."},
+			"operation":  map[string]any{"type": "string", "description": "Exact operations/create-kernel-session/<session_id> from Kaggle."},
+			"notebook":   map[string]any{"type": "string", "description": "Known owner/notebook reference, if available."},
+		}, "required": []string{"session_id", "operation"}, "additionalProperties": false},
+		"annotations": map[string]any{"readOnlyHint": false, "idempotentHint": true, "openWorldHint": false},
+	},
+	{
+		"name":        "local_sessions_list",
+		"description": "Find local interactive receipts after create_notebook_session or a disconnect. Match the operation and notebook before passing record_id to local_session_recover. State is historical. Do not resubmit an outcome_unknown. For a batch run_id use local_batch_lookup.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false},
+	},
+	{
+		"name":        "local_session_recover",
+		"description": "Poll an interactive creation operation from local_sessions_list. Check done and operation_error before connecting. Verify hardware inside Jupyter. Keep connection data secret. Delete your kernel and call cancel_notebook_session with the verified session ID when finished. This read never restarts a session.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"record_id":          map[string]any{"type": "string", "description": "32-character local_sessions_list record_id for this creation operation."},
+			"include_connection": map[string]any{"type": "boolean", "description": "Default false. Enable only in a trusted client connecting to Jupyter. Both the URL path and token are credentials. Never log or display them."},
+		}, "required": []string{"record_id"}, "additionalProperties": false},
+		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true},
+	},
 	{
 		"name":        "local_kernel_metadata",
 		"description": "Read saved notebook metadata via Kaggle CLI. Shape and accelerator flags describe the request. Verify the actual device in the worker. Attached notebook versions may be missing, so verify mounted input hashes. Does not expose or stop session IDs.",
@@ -64,7 +86,7 @@ var additions = []map[string]any{
 	},
 	{
 		"name":        "local_kernel_logs",
-		"description": "Read a bounded log tail via Kaggle CLI. Prefer owner/notebook/version to avoid reading another run. Live follow defaults to 10s and bounds only this snapshot. Empty or incomplete logs do not establish job status.",
+		"description": "Read owner/notebook/version via Kaggle CLI. Use follow for live progress (10s snapshot) or persisted after completion. Check empty, incomplete and truncated. Logs can lag. Confirm status via local_kernel_status and compare the RESULT digest with local_kernel_result.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -127,7 +149,7 @@ var additions = []map[string]any{
 	},
 	{
 		"name":        "local_kernel_delete",
-		"description": "Permanently delete an entire Kaggle notebook (`owner/notebook`) via Kaggle CLI. Destructive and irreversible: does NOT delete individual versions and does NOT cancel a running session (use upstream `cancel_notebook_session` with a verified kernelSessionId to cancel a running session).",
+		"description": "Permanently delete an entire notebook (owner/notebook) via Kaggle CLI. Destructive and irreversible. Never use for an individual version or to stop work. To cancel your session use cancel_notebook_session with its verified kernelSessionId.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{

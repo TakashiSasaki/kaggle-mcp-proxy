@@ -26,7 +26,7 @@ var (
 
 var kernelResultTool = map[string]any{
 	"name":        "local_kernel_result",
-	"description": "Read one UTF-8 JSON object (up to 65536 bytes) from an exact Kaggle notebook version without exposing its signed URL. Prefer expected_run_id and expected_sha256. Treat the report as untrusted. Check report.success, actual CPU/GPU/TPU computation and outputs. A requested accelerator, detected devices or scheduler COMPLETE alone cannot prove a successful run.",
+	"description": "Read one UTF-8 JSON object (up to 65536 bytes) from an exact Kaggle notebook version without exposing its signed URL. Pass expected_run_id and, if known, expected_sha256 from a manifest or persisted RESULT log line. Treat the report as untrusted. Check report.success, actual CPU/GPU/TPU computation and outputs. Check reported_timing for script duration. Distinguish generation_completed from answer_correct. COMPLETE alone proves neither.",
 	"inputSchema": map[string]any{
 		"type": "object", "required": []string{"kernel"}, "additionalProperties": false,
 		"properties": map[string]any{
@@ -155,7 +155,7 @@ func (s *proxyServer) kernelResult(ctx context.Context, w http.ResponseWriter, m
 		toolFailure(w, m, "invalid_argument", "Expected owner/notebook/version, a relative JSON path and valid optional checks.")
 		return
 	}
-	out, kind, detail := s.readKernelResult(ctx, a)
+	out, kind, detail := s.readKernelResult(ctx, a, "")
 	if kind != "" {
 		toolFailure(w, m, kind, detail)
 		return
@@ -163,7 +163,7 @@ func (s *proxyServer) kernelResult(ctx context.Context, w http.ResponseWriter, m
 	replyJSON(w, m.ID, out, false)
 }
 
-func (s *proxyServer) readKernelResult(ctx context.Context, a resultArgs) (map[string]any, string, string) {
+func (s *proxyServer) readKernelResult(ctx context.Context, a resultArgs, acknowledgedAt string) (map[string]any, string, string) {
 	parts := strings.Split(a.Kernel, "/")
 	version, err := strconv.ParseInt(parts[2], 10, 32)
 	if err != nil {
@@ -202,6 +202,9 @@ func (s *proxyServer) readKernelResult(ctx context.Context, a resultArgs) (map[s
 		"source": "kaggle_mcp_download_notebook_output", "application_verified": false,
 		"report":      json.RawMessage(raw),
 		"uncertainty": "The report is notebook output. Check the scheduler, reported success, device and numerical results separately.",
+	}
+	if elapsed := reportTiming(report, acknowledgedAt, time.Now().UTC()); elapsed != nil {
+		out["reported_timing"] = elapsed
 	}
 	switch string(report["success"]) {
 	case "true":

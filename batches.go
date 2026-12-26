@@ -24,17 +24,15 @@ var (
 	batchShapes     = []string{"None", "NvidiaTeslaT4", "NvidiaL4", "NvidiaL4X1", "NvidiaTeslaA100", "NvidiaH100", "NvidiaRtxPro6000", "TpuV5E8", "TpuV6E8"}
 	runIDSchema     = map[string]any{"type": "string", "description": "Unique non-secret experiment ID chosen before sending. Include it in result.json as run_id. Reuse it only to recover this submission.", "pattern": runIDPattern.String(), "minLength": 8, "maxLength": 48}
 	batchSubmitTool = map[string]any{
-		"name": "local_batch_submit",
-		"description": `Run one new private Python script. Internet off by default. ` + cpuGuidance +
-			` Check get_accelerator_quota before GPU/TPU. ` + acceleratorGuidance +
-			` Save the unique run_id and arguments first. The ledger prevents repeat dispatch for the same ID. No automatic retry. Recover via local_batch_lookup. Model file access is checked before submission. For model_consent_required ask the user to review terms on Kaggle. Avoid duplicate jobs and respect hardware constraints.`,
+		"name":        "local_batch_submit",
+		"description": `Submit one unattended private Python batch with flat arguments. Save run_id and code first. Recover via local_batch_lookup. Same ID never redispatches while retained. Internet off by default. Check get_accelerator_quota before GPU/TPU. On batch_gpu_session_limit check for a saved version and pending jobs. Never retry blindly. Once duplicates are excluded, consider create_notebook_session only with a trusted Jupyter client and a cleanup plan. On model_consent_required ask the user to review terms. ` + cpuGuidance + ` ` + acceleratorGuidance,
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id", "owner", "code", "machine_shape", "timeout_seconds"},
 			"properties": map[string]any{
 				"run_id":          runIDSchema,
 				"owner":           map[string]any{"type": "string", "description": "Authenticated Kaggle username. The proxy generates a fresh notebook slug.", "pattern": ownerPattern.String()},
-				"code":            map[string]any{"type": "string", "description": "Literal Python source, including real newlines. Write a small result.json with run_id and success in /kaggle/working. No credentials.", "minLength": 1},
-				"machine_shape":   map[string]any{"type": "string", "description": `Use the string "None" for free CPU only (4 logical CPUs and 30 GiB RAM observed, up to 12 hours per session, separate from GPU/TPU time). Choose NvidiaTeslaT4 for CUDA. If either accelerator works and startup matters, T4 started sooner in local trials. Use TpuV5E8 for TPU-compatible code such as JAX/XLA when a long wait is acceptable. One TpuV5E8 run took over 30 hours from receipt to script start. Availability varies. Respect the requested device and verify it at runtime.`, "enum": batchShapes},
+				"code":            map[string]any{"type": "string", "description": "Literal Python with real newlines. Write /kaggle/working/result.json (up to 65536 bytes) with run_id, boolean success, device, outputs and UTC started/finished timestamps. Log the file SHA-256. Never embed secrets.", "minLength": 1},
+				"machine_shape":   map[string]any{"type": "string", "description": `Use the string "None" for free CPU only (4 logical CPUs and 30 GiB RAM observed, up to 12 hours per session, separate from GPU/TPU time). Choose NvidiaTeslaT4 for CUDA. Use FP16 with FP32 accumulation for mixed precision on T4. No native BF16. Check the GPU count before sharding. Use TpuV5E8 for TPU-compatible code such as JAX/XLA when a long wait is acceptable. One TpuV5E8 run took over 30 hours from receipt to script start. Availability varies. Respect the requested device and verify it at runtime.`, "enum": batchShapes},
 				"timeout_seconds": map[string]any{"type": "integer", "description": "Requested runtime in seconds including setup and model loading. Queue time is separate and may be much longer. Set a separate deadline for checking a pending job.", "minimum": 1, "maximum": 2147483647},
 				"enable_internet": map[string]any{"type": "boolean", "description": "Allow the notebook to access the internet (default false)."},
 				"model_sources":   map[string]any{"type": "array", "description": "Attach Kaggle Models offline. Use pinned owner/model/framework/variation/version references from local_model_catalog. A failed model_access_check stops before dispatch. Only model_consent_required confirms missing consent.", "items": map[string]any{"type": "string", "pattern": modelPattern.String()}},
@@ -46,7 +44,7 @@ var (
 	}
 	batchLookupTool = map[string]any{
 		"name":        "local_batch_lookup",
-		"description": "Recover a local_batch_submit receipt by run_id. With include_result=true, inspect result.reported_status and untrusted result.report after COMPLETE. Check saved source, inputs, settings and scheduler_status. A submitted receipt does not confirm allocation. For QUEUED poll the same version with local_kernel_status via next_read and backoff. seconds_since_acknowledgement measures receipt age, not worker time. If input versions are missing verify mounted hashes. Never submits or cancels.",
+		"description": "Recover by run_id after local_batch_submit or a disconnect. Check receipt.problem, observation.metadata_verified and scheduler_status. For QUEUED follow next_read on the same version with backoff. After COMPLETE set include_result=true or use local_kernel_result if result_requested is false. Inspect result.reported_status, actual device and answers. result.reported_timing separates seconds_to_script_start from script_seconds when timestamps exist. Neither measures exact allocation time. Never submits or cancels.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id"},
 			"properties": map[string]any{"run_id": runIDSchema,
@@ -428,7 +426,11 @@ func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m 
 				result["result_skipped"] = "scheduler_not_complete"
 			default:
 				kernel := obs["kernel"].(string)
-				out, kind, detail := s.readKernelResult(ctx, resultArgs{Kernel: kernel, File: "result.json", RunID: &rec.RunID})
+				var acknowledgedAt string
+				if rec.State == "submitted" {
+					acknowledgedAt = rec.Updated
+				}
+				out, kind, detail := s.readKernelResult(ctx, resultArgs{Kernel: kernel, File: "result.json", RunID: &rec.RunID}, acknowledgedAt)
 				if kind != "" {
 					result["result_error"] = map[string]string{"error_kind": kind, "error": detail}
 				} else {

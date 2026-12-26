@@ -33,19 +33,27 @@ def timestamp(value):
         return None
 
 
-def timing(status, observed, acknowledged=None, source=None, started=None):
-    """Describe two observable intervals. Neither establishes an allocation time."""
+def timing(status, observed, acknowledged=None, source=None, started=None, finished=None):
+    """Keep scheduler observations, time to start and worker duration separate."""
     result = {"observed_at": observed.isoformat()}
     start = timestamp(started)
     if start is not None:
         result["script_started_at"] = start.isoformat()
     ack = timestamp(acknowledged)
+    end = timestamp(finished)
+    if end is not None and start is not None:
+        result["script_finished_at"] = end.isoformat()
+    if ack is not None:
+        result.update(acknowledged_at=ack.isoformat(), acknowledgement_source=source)
+    clocks = [t for t in (ack, start, end if start is not None else None, observed) if t is not None]
+    if clocks != sorted(clocks):
+        result["clock_order_inconsistent"] = True
+        return result
+    if start is not None and end is not None:
+        result["script_seconds"] = round((end - start).total_seconds(), 3)
     if ack is None:
         return result
-    result.update(acknowledged_at=ack.isoformat(), acknowledgement_source=source)
-    if ack > observed or (start is not None and not ack <= start <= observed):
-        result["clock_order_inconsistent"] = True
-    elif status == "QUEUED":
+    if status == "QUEUED":
         result["seconds_at_queued_observation"] = round((observed - ack).total_seconds(), 3)
     elif start is not None:
         result["seconds_to_script_start"] = round((start - ack).total_seconds(), 3)
@@ -175,7 +183,7 @@ async def inspect(call, run_id, kernel=None, sha256=None, show_report=False, inp
         raise Inconclusive("Log verdict or size differs from the report.")
     detail.update(sha256=output["sha256"], digest_source="log" if from_log else "caller",
                   report_success=success, device=report.get("device"),
-                  timing=timing(status, observed, acknowledged_at, ack_source, report.get("started")))
+                  timing=timing(status, observed, acknowledged_at, ack_source, report.get("started"), report.get("finished")))
     if input_records:
         try:
             check_inputs(report, input_records, obs.get("kernel_sources_without_version", []))

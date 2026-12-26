@@ -220,3 +220,19 @@ class CheckRunTests(unittest.IsolatedAsyncioTestCase):
                      self.logs + " " + self.logs.replace("207", "208")]:
             with self.assertRaises(Inconclusive):
                 logged_digest("job-2026", logs)
+
+    async def test_worker_duration_is_separate_from_receipt_age(self):
+        self.receipt["updated_at"] = "2020-12-20T23:48:24Z"
+        self.output["report"].update(started="2020-12-22T15:25:35+09:00", finished="2020-12-22T06:26:26Z")
+        code, detail = await inspect(self.read, "job-2026")
+        self.assertEqual(code, 0)
+        self.assertEqual(detail["timing"]["seconds_to_script_start"], 110231)
+        self.assertEqual(detail["timing"]["script_seconds"], 51)
+        _, direct = await inspect(self.read, "job-2026", kernel=self.kernel)
+        self.assertNotIn("seconds_to_script_start", direct["timing"])
+        self.assertEqual(direct["timing"]["script_seconds"], 51)
+        self.output["report"]["finished"] = "2020-12-20T01:02:03Z"
+        _, reversed_time = await inspect(self.read, "job-2026")
+        self.assertTrue(reversed_time["timing"]["clock_order_inconsistent"])
+        self.assertNotIn("script_seconds", reversed_time["timing"])
+        self.assertNotIn("seconds_to_script_start", reversed_time["timing"])
