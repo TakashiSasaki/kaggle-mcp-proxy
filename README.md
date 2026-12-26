@@ -1,5 +1,7 @@
 # Kaggle MCP proxy
 
+[GPU and TPU results and handoff (Japanese)](docs/accelerator-runs-ja.md) · [Muse Glimmer CPU results](docs/glimmer-cpu.md)
+
 This Go bridge connects MCP clients to the [official Kaggle MCP server](https://www.kaggle.com/docs/mcp).
 It adds compact model search, private batch submissions, versioned results,
 CLI diagnostics and interactive session recovery. Start with the

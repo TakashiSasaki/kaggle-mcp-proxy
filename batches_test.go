@@ -389,6 +389,9 @@ func TestBatchObserveUnknownOutcome(t *testing.T) {
 		if data.Skipped != wantSkip {
 			t.Errorf("%s: unexpected result skip %s", variant, data.Skipped)
 		}
+		if strings.Contains(w.Body.String(), "local_kernel_status") != (variant == "matching") || data.Observation["seconds_since_acknowledgement"] != nil {
+			t.Fatalf("unexpected next action or age for unknown save: %s", w.Body.String())
+		}
 		if variant == "matching" && (data.Observation["scheduler_status"] != "QUEUED" || data.Observation["terminal"] != false) {
 			t.Fatal("missing CLI status")
 		}
