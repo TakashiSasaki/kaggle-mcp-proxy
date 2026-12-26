@@ -400,6 +400,16 @@ func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m 
 	if a.Refresh {
 		obs := s.observeBatch(ctx, rec)
 		result["observation"] = obs
+		// Clients with a cached schema can silently omit include_result.
+		// Offer the existing read call without downloading unrequested output.
+		result["result_requested"] = a.IncludeResult
+		if !a.IncludeResult && obs["metadata_verified"] == true && obs["scheduler_status"] == "COMPLETE" {
+			result["result_skipped"] = "not_requested"
+			result["next_read"] = map[string]any{
+				"tool":      "local_kernel_result",
+				"arguments": map[string]any{"kernel": obs["kernel"], "expected_run_id": rec.RunID},
+			}
+		}
 		if a.IncludeResult {
 			switch {
 			case obs["metadata_verified"] != true:

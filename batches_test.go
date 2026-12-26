@@ -462,7 +462,20 @@ func TestBatchLookupResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := map[string]any{"run_id": rec.RunID}
-	callMCP(t, s, mcpBody("local_batch_lookup", args))
+	_, initial := callMCP(t, s, mcpBody("local_batch_lookup", args))
+	var fallback struct {
+		Requested *bool  `json:"result_requested"`
+		Skipped   string `json:"result_skipped"`
+		Next      struct {
+			Tool      string
+			Arguments map[string]string
+		} `json:"next_read"`
+	}
+	if json.Unmarshal(initial.Result.StructuredContent, &fallback) != nil || fallback.Requested == nil || *fallback.Requested ||
+		fallback.Skipped != "not_requested" || fallback.Next.Tool != "local_kernel_result" ||
+		fallback.Next.Arguments["kernel"] != ref+"/1" || fallback.Next.Arguments["expected_run_id"] != rec.RunID {
+		t.Fatalf("unexpected fallback: %+v", fallback)
+	}
 	args["include_result"] = true
 	args["refresh"] = false
 	w, _ := callMCP(t, s, mcpBody("local_batch_lookup", args))
