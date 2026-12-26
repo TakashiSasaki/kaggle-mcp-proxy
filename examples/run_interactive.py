@@ -21,7 +21,7 @@ from check_run import URL, logged_digest
 from prepare_request import prepare, save
 
 WORKLOADS = ("glimmer-t4", "e5-t4", "e5-tpu", "qwen-0.6b", "qwen-1.7b")
-PROGRESS = re.compile(r"Copied MiB \d+|Staging GGUF|Verifying GGUF|Generating [1-9]|"
+PROGRESS = re.compile(r"Copied MiB \d+|Staging GGUF|Verifying GGUF|Generating (?:[1-9]|1[0-3])|"
                       r"Waiting for llama-server \d+ seconds, resident MiB \d+")
 LIMIT = 65536
 
@@ -66,8 +66,21 @@ def plan(workload, notebook, run_id):
     return job, create
 
 
-def preflight(job, create):
-    require(call("local_batch_lookup", run_id=job["run_id"], refresh=False) is None)
+def verify_dataset(ref, files, read=None):
+    read = call if read is None else read
+    owner, slug = ref.split("/")
+    request = dict(ownerSlug=owner, datasetSlug=slug)
+    require(read("get_dataset_status", request=request)["status"] == "READY")
+    info = read("get_dataset_info", request=request)
+    require(info["ref"] == ref and info["is_private"] is True and info["current_version_number"] == 1)
+    page = read("list_dataset_files", request=dict(request, datasetVersionNumber=1, pageSize=32))
+    items = page["dataset_files"]
+    require(not page.get("next_page_token") and len(items) == len(files) and
+            {row["name"]: int(row["total_bytes"]) for row in items} ==
+            {name: data["size"] for name, data in files.items()})
+
+
+def verify_notebook(job, create):
     metadata = call("local_kernel_metadata", kernel=create["slug"])
     require(metadata["id"] == create["slug"] and metadata["is_private"] is True
             and metadata["kernel_type"] == "script" and metadata["language"] == "python")
@@ -77,7 +90,18 @@ def preflight(job, create):
         return owner, model, framework.lower(), variation, version
 
     require([canonical(x) for x in metadata["model_sources"]] == [canonical(x) for x in job["model_sources"]])
-    require(not any(metadata.get(k) for k in ("dataset_sources", "kernel_sources", "competition_sources")))
+    require(not any(metadata.get(k) for k in ("kernel_sources", "competition_sources")))
+    require((metadata.get("dataset_sources") or []) == job.get("dataset_sources", []))
+    return metadata
+
+
+def preflight(job, create):
+    require(call("local_batch_lookup", run_id=job["run_id"], refresh=False) is None)
+    verify_notebook(job, create)
+    for ref in job.get("dataset_sources", []):
+        verify_dataset(ref, job["expected_files"])
+    if job["machine_shape"] == "None":
+        return None
     seconds = read_quota(job)
     require(seconds["time_used"] + seconds["time_reserved"] < seconds["total_time_allowed"])
     return seconds
@@ -104,6 +128,22 @@ def credentials(connection):
     token, = parse_qs(signed.query)["token"]
     require(re.fullmatch(r"[!-~]+", token))
     return base.geturl().rstrip("/") + "/api/kernels", "https://" + base.netloc, token
+
+
+def upload_note(client, base, job, event):
+    """Optional small, non-secret input, sent only to this interactive session."""
+    raw = job["session_note"].encode("utf-8")
+    require(0 < len(raw) <= LIMIT and re.fullmatch("[a-z0-9-]{8,48}", job["run_id"]))
+    endpoint = base.removesuffix("/kernels") + "/contents/" + job["run_id"] + ".txt"
+    # Never replace an existing worker file.
+    response = client.get(endpoint, params={"content": "0"}, timeout=15, allow_redirects=False)
+    if response.status_code != 404:
+        event("note_skipped", http=response.status_code)
+        raise ValueError("Cannot confirm a new file")
+    data = dict(type="file", format="base64", content=base64.b64encode(raw).decode())
+    response = client.put(endpoint, json=data, timeout=20, allow_redirects=False)
+    event("note_upload", http=response.status_code, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    require(response.status_code == 201)
 
 
 def execute(ws, session, job, event):
@@ -165,6 +205,8 @@ def jupyter(connection, job, out, event):
     with requests.Session() as client:
         client.trust_env = False
         client.headers["Authorization"] = auth
+        if "session_note" in job:
+            upload_note(client, base, job, event)
         event("creating_kernel")
         response = client.post(base, json={"name": "python3"}, timeout=60, allow_redirects=False)
         require(response.status_code == 201)
@@ -235,12 +277,13 @@ def run(job, create, out, event, startup_seconds=600):
     finally:
         call("cancel_notebook_session", request=dict(kernelSessionId=sid))
         event("cancel_accepted")
-        try:
-            after = read_quota(job)
-        except Exception as exc:
-            event("quota_unavailable", error_type=type(exc).__name__)
-        else:
-            event("quota_observed", seconds=after)
+        if job["machine_shape"] != "None":
+            try:
+                after = read_quota(job)
+            except Exception as exc:
+                event("quota_unavailable", error_type=type(exc).__name__)
+            else:
+                event("quota_observed", seconds=after)
 
 
 def main():
@@ -256,7 +299,11 @@ def main():
         parser.error("--startup-seconds must be positive")
     os.umask(0o077)
     job, create = plan(args.workload, args.notebook, args.run_id)
-    out = args.output / job["run_id"]
+    return run_prepared(job, create, args.output, args.startup_seconds)
+
+
+def run_prepared(job, create, parent, startup_seconds):
+    out = parent / job["run_id"]
     out.mkdir(mode=0o700)
     save(job, out / "request.json")
 
@@ -269,7 +316,7 @@ def main():
         print(stamp, stage, fields.get("message", ""), flush=True)
 
     try:
-        return 0 if run(job, create, out, event, args.startup_seconds) else 1
+        return 0 if run(job, create, out, event, startup_seconds) else 1
     except (Exception, KeyboardInterrupt) as exc:
         event("inconclusive", error_type=type(exc).__name__)
         print("Inspect the private events and local_sessions_list before any retry. Verify cleanup.")

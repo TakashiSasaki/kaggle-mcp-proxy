@@ -1,0 +1,652 @@
+{
+  "observation_date_utc": "2026-12-26",
+  "scope": "Synthetic inputs only. Five interactive Kaggle runs. Times include setup. Git rehearsal used an ephemeral local remote.",
+  "inputs": {
+    "initial": {
+      "brief.txt": {
+        "sha256": "f3fed6e45a76d3b060eff9d1533aeb3bde3d983cd9ee82542d669d586b251348",
+        "size": 102
+      },
+      "inventory.csv": {
+        "sha256": "a10b7ef2aba537f565d3a59483df4498888ff4acf011cbdd63843120219659f0",
+        "size": 33
+      },
+      "levels.bin": {
+        "sha256": "20693aeb88f1259de79ba84ffa596cdfdf3cb91d307060dcc84cd937591832d8",
+        "size": 8
+      },
+      "tasks.jsonl": {
+        "sha256": "ee5f3d72709f5fe5b9c8b5947bc19dac85f6482931bd409a0be33750bd4e2d44",
+        "size": 760
+      },
+      "ticket.json": {
+        "sha256": "996ac00ed65e7cecf8c3a483f1aed61c1e31f01c077f512bcc705a3f720fb0df",
+        "size": 99
+      }
+    },
+    "variant": {
+      "brief.txt": {
+        "sha256": "f3fed6e45a76d3b060eff9d1533aeb3bde3d983cd9ee82542d669d586b251348",
+        "size": 102
+      },
+      "calibration.bin": {
+        "sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+        "size": 65536
+      },
+      "inventory.csv": {
+        "sha256": "a10b7ef2aba537f565d3a59483df4498888ff4acf011cbdd63843120219659f0",
+        "size": 33
+      },
+      "levels.bin": {
+        "sha256": "20693aeb88f1259de79ba84ffa596cdfdf3cb91d307060dcc84cd937591832d8",
+        "size": 8
+      },
+      "tasks.jsonl": {
+        "sha256": "e4902d2e909bbe0711bbed1e33dc16ba047189fc4032deec1a9f5a0836b8b96f",
+        "size": 841
+      },
+      "ticket.json": {
+        "sha256": "996ac00ed65e7cecf8c3a483f1aed61c1e31f01c077f512bcc705a3f720fb0df",
+        "size": 99
+      }
+    },
+    "custom": {
+      "meeting.txt": {
+        "sha256": "e2ce3ab8b680cfc3e5cbf0a63fae21a17186fb3b458161898bd927662d498d3d",
+        "size": 44
+      },
+      "ref.txt": {
+        "sha256": "5503d1b6da27888cbdfe2acc79603d16c156d2f69048a61bdd41457c8f0099a9",
+        "size": 17
+      },
+      "support.json": {
+        "sha256": "06ad2c55ed0235db03ca7208c0bd4c90d422391e844d3aaed0456fac05cefc75",
+        "size": 57
+      },
+      "tasks.jsonl": {
+        "sha256": "4607d73668eb1ffb9780381ff506c91a4f0364179b831da2ccb6d61098bc4ca5",
+        "size": 356
+      }
+    }
+  },
+  "trials": [
+    {
+      "trial": "qwen-initial",
+      "engine": "qwen-cpu",
+      "model_source": "qwen-lm/qwen-3/transformers/0.6b/1",
+      "requested_shape": "None",
+      "internet": true,
+      "timeout_seconds": 900,
+      "events_utc": {
+        "accepted": "2026-12-26T05:10:54.202276+00:00",
+        "worker_ready": "2026-12-26T05:11:16.575414+00:00",
+        "executing": "2026-12-26T05:11:19.090829+00:00",
+        "result": "2026-12-26T05:13:52.402005+00:00",
+        "kernel_delete": "2026-12-26T05:13:55.243028+00:00",
+        "cancel_accepted": "2026-12-26T05:13:55.755229+00:00"
+      },
+      "worker_start": "2026-12-26T05:11:19Z",
+      "worker_finish": "2026-12-26T05:13:52Z",
+      "time_to_connection_seconds": 22.373,
+      "worker_seconds": 153,
+      "command_sha256": "ca97d77b0f78180f91e0f84c01a7b196adf981c4b872459d75369b8f34845ac1",
+      "result_sha256": "db649297dba5e9dc7cb74b4dc669de01fed55e03d4af99eb28a1e72ab7f8b638",
+      "result_bytes": 4930,
+      "input_set": "initial",
+      "files": 5,
+      "input_bytes": 1002,
+      "live_input_bytes": 19,
+      "cpu": {
+        "os_cpu_count": 4,
+        "memory_limit_bytes": 32212254720,
+        "python": "3.13.18",
+        "arch": "x86_64"
+      },
+      "verified_all_input_hashes": true,
+      "model_loads": 1,
+      "correct": 4,
+      "completed": 7,
+      "workflow_completed": true,
+      "answers_correct": false,
+      "kernel_delete_http": 204,
+      "live_input_http": 201,
+      "torch": "2.11.0+cpu",
+      "transformers": "5.20.2",
+      "device": "cpu",
+      "dtype": "float32",
+      "git": {
+        "mode": "private-bundle",
+        "bytes": 812,
+        "independently_verified": true
+      },
+      "tasks": [
+        {
+          "id": "extract",
+          "answer": "14:30",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 1.6348,
+          "tokens": 6
+        },
+        {
+          "id": "lookup",
+          "answer": "The item with the largest quantity is **K17** with a quantity of **7**.",
+          "finish": "stop",
+          "passed": false,
+          "seconds": 3.3157,
+          "tokens": 21
+        },
+        {
+          "id": "sum",
+          "answer": "Add all three quantities:\n\n- K17,7  \n- Q42,19  \n- M03,5  \n\nTotal = 7 +",
+          "finish": "length",
+          "passed": false,
+          "seconds": 4.8788,
+          "tokens": 32
+        },
+        {
+          "id": "classify",
+          "answer": "refund",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 0.7888,
+          "tokens": 2
+        },
+        {
+          "id": "translate",
+          "answer": "Osaka",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 1.0826,
+          "tokens": 3
+        },
+        {
+          "id": "binary",
+          "answer": "The input numbers are unsigned byte values, meaning they range from 0 to 255.\n\nWe need to convert each of these unsigned byte values to their",
+          "finish": "length",
+          "passed": false,
+          "seconds": 4.8375,
+          "tokens": 32
+        },
+        {
+          "id": "live",
+          "answer": "K9Z7",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 0.9243,
+          "tokens": 5
+        }
+      ]
+    },
+    {
+      "trial": "glimmer-initial",
+      "engine": "glimmer-t4",
+      "model_source": "dangkhoa2016/bartowski-muse-glimmer-30b-gguf/gguf/q4-k-m/1",
+      "requested_shape": "NvidiaTeslaT4",
+      "internet": true,
+      "timeout_seconds": 1500,
+      "events_utc": {
+        "accepted": "2026-12-26T05:14:02.778080+00:00",
+        "worker_ready": "2026-12-26T05:14:17.454180+00:00",
+        "executing": "2026-12-26T05:14:19.748724+00:00",
+        "result": "2026-12-26T05:23:05.392786+00:00",
+        "kernel_delete": "2026-12-26T05:23:06.511847+00:00",
+        "cancel_accepted": "2026-12-26T05:23:07.094891+00:00"
+      },
+      "worker_start": "2026-12-26T05:14:20Z",
+      "worker_finish": "2026-12-26T05:23:05Z",
+      "time_to_connection_seconds": 14.676,
+      "worker_seconds": 525,
+      "command_sha256": "d88cb0a38fa703d04fa714869f15a250f28cab1bbe2c7613cb039873ed611013",
+      "result_sha256": "49ed277453434ac307152d0a51fab271e6954a6ce2d5f01364bdd56705025bfe",
+      "result_bytes": 8193,
+      "input_set": "initial",
+      "files": 5,
+      "input_bytes": 1002,
+      "live_input_bytes": 19,
+      "cpu": {
+        "os_cpu_count": 4,
+        "memory_limit_bytes": 32212254720,
+        "python": "3.13.16",
+        "arch": "x86_64"
+      },
+      "verified_all_input_hashes": true,
+      "model_loads": 1,
+      "correct": 7,
+      "completed": 7,
+      "workflow_completed": true,
+      "answers_correct": true,
+      "kernel_delete_http": 204,
+      "live_input_http": 201,
+      "gpu_inventory": [
+        "0, Tesla T4, 7.5, 15360, 580.178.04",
+        "1, Tesla T4, 7.5, 15360, 580.178.04"
+      ],
+      "ready_seconds": 407.13,
+      "runtime_seconds": 19.86,
+      "copy_seconds": 245.97,
+      "generation_peaks": {
+        "0": {
+          "memory_mib": 7959,
+          "samples": 452,
+          "utilization_percent": 85
+        },
+        "1": {
+          "memory_mib": 8481,
+          "samples": 452,
+          "utilization_percent": 74
+        }
+      },
+      "gpu_placement_verified": true,
+      "model_buffers_mib": {
+        "CUDA0": 7622.43,
+        "CUDA1": 8148.23
+      },
+      "offloaded_layers": [
+        53,
+        53
+      ],
+      "device": "cuda",
+      "git": {
+        "mode": "private-bundle",
+        "bytes": 811,
+        "independently_verified": true
+      },
+      "tasks": [
+        {
+          "id": "extract",
+          "answer": "14:30",
+          "finish": "stop",
+          "passed": true,
+          "timings": {
+            "cache_n": 0,
+            "predicted_ms": 19854.695,
+            "predicted_n": 61,
+            "predicted_per_second": 3.021955,
+            "prompt_ms": 66888.708,
+            "prompt_n": 104
+          }
+        },
+        {
+          "id": "lookup",
+          "answer": "Q42",
+          "finish": "stop",
+          "passed": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4323.143,
+            "predicted_n": 60,
+            "predicted_per_second": 13.647478,
+            "prompt_ms": 357.282,
+            "prompt_n": 42
+          }
+        },
+        {
+          "id": "sum",
+          "answer": "31",
+          "finish": "stop",
+          "passed": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4250.249,
+            "predicted_n": 59,
+            "predicted_per_second": 13.646259,
+            "prompt_ms": 351.558,
+            "prompt_n": 40
+          }
+        },
+        {
+          "id": "classify",
+          "answer": "refund",
+          "finish": "stop",
+          "passed": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4260.293,
+            "predicted_n": 59,
+            "predicted_per_second": 13.614087,
+            "prompt_ms": 369.919,
+            "prompt_n": 49
+          }
+        },
+        {
+          "id": "translate",
+          "answer": "Osaka",
+          "finish": "stop",
+          "passed": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4335.823,
+            "predicted_n": 60,
+            "predicted_per_second": 13.607567,
+            "prompt_ms": 413.838,
+            "prompt_n": 56
+          }
+        },
+        {
+          "id": "binary",
+          "answer": "255",
+          "finish": "stop",
+          "passed": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4263.68,
+            "predicted_n": 59,
+            "predicted_per_second": 13.603272,
+            "prompt_ms": 372.048,
+            "prompt_n": 50
+          }
+        },
+        {
+          "id": "live",
+          "answer": "K9Z7",
+          "finish": "stop",
+          "passed": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 3822.655,
+            "predicted_n": 53,
+            "predicted_per_second": 13.603111,
+            "prompt_ms": 311.516,
+            "prompt_n": 24
+          }
+        }
+      ]
+    },
+    {
+      "trial": "qwen-git-rehearsal",
+      "engine": "qwen-cpu",
+      "model_source": "qwen-lm/qwen-3/transformers/0.6b/1",
+      "requested_shape": "None",
+      "internet": true,
+      "timeout_seconds": 900,
+      "events_utc": {
+        "accepted": "2026-12-26T05:18:17.243129+00:00",
+        "worker_ready": "2026-12-26T05:18:39.670460+00:00",
+        "executing": "2026-12-26T05:18:42.102399+00:00",
+        "result": "2026-12-26T05:20:01.606704+00:00",
+        "kernel_delete": "2026-12-26T05:20:04.434777+00:00",
+        "cancel_accepted": "2026-12-26T05:20:04.997049+00:00"
+      },
+      "worker_start": "2026-12-26T05:18:42Z",
+      "worker_finish": "2026-12-26T05:20:01Z",
+      "time_to_connection_seconds": 22.427,
+      "worker_seconds": 79,
+      "command_sha256": "eb00e93a4c5e5ad7256edb9f993356352846d119792a0e2dd33b5c4b73825369",
+      "result_sha256": "6078ac4176f4c617754569fc946650b5aa1db059437a168cf5f18d4bfd74e50f",
+      "result_bytes": 3865,
+      "input_set": "initial",
+      "files": 5,
+      "input_bytes": 1002,
+      "live_input_bytes": 19,
+      "cpu": {
+        "os_cpu_count": 4,
+        "memory_limit_bytes": 32212254720,
+        "python": "3.13.18",
+        "arch": "x86_64"
+      },
+      "verified_all_input_hashes": true,
+      "model_loads": 1,
+      "correct": 4,
+      "completed": 7,
+      "workflow_completed": true,
+      "answers_correct": false,
+      "kernel_delete_http": 204,
+      "live_input_http": 201,
+      "torch": "2.11.0+cpu",
+      "transformers": "5.20.2",
+      "device": "cpu",
+      "dtype": "float32",
+      "git": {
+        "mode": "temporary-bare-remote",
+        "branch_verified": true,
+        "fixture_bytes": 2097152
+      },
+      "tasks": [
+        {
+          "id": "extract",
+          "answer": "14:30",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 1.5677,
+          "tokens": 6
+        },
+        {
+          "id": "lookup",
+          "answer": "The item with the largest quantity is **K17** with a quantity of **7**.",
+          "finish": "stop",
+          "passed": false,
+          "seconds": 3.1148,
+          "tokens": 21
+        },
+        {
+          "id": "sum",
+          "answer": "Add all three quantities:\n\n- K17,7  \n- Q42,19  \n- M03,5  \n\nTotal = 7 +",
+          "finish": "length",
+          "passed": false,
+          "seconds": 4.4925,
+          "tokens": 32
+        },
+        {
+          "id": "classify",
+          "answer": "refund",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 0.7451,
+          "tokens": 2
+        },
+        {
+          "id": "translate",
+          "answer": "Osaka",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 1.0858,
+          "tokens": 3
+        },
+        {
+          "id": "binary",
+          "answer": "The input numbers are unsigned byte values, meaning they range from 0 to 255.\n\nWe need to convert each of these unsigned byte values to their",
+          "finish": "length",
+          "passed": false,
+          "seconds": 4.4703,
+          "tokens": 32
+        },
+        {
+          "id": "live",
+          "answer": "K9Z7",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 0.8557,
+          "tokens": 5
+        }
+      ]
+    },
+    {
+      "trial": "qwen-offline-variant",
+      "engine": "qwen-cpu",
+      "model_source": "qwen-lm/qwen-3/transformers/0.6b/1",
+      "requested_shape": "None",
+      "internet": false,
+      "timeout_seconds": 900,
+      "events_utc": {
+        "accepted": "2026-12-26T05:28:39.674755+00:00",
+        "worker_ready": "2026-12-26T05:29:01.528007+00:00",
+        "executing": "2026-12-26T05:29:03.926260+00:00",
+        "result": "2026-12-26T05:29:58.278332+00:00",
+        "kernel_delete": "2026-12-26T05:30:01.055972+00:00",
+        "cancel_accepted": "2026-12-26T05:30:01.621090+00:00"
+      },
+      "worker_start": "2026-12-26T05:29:04Z",
+      "worker_finish": "2026-12-26T05:29:58Z",
+      "time_to_connection_seconds": 21.853,
+      "worker_seconds": 54,
+      "command_sha256": "28cd3c9e424c13e7d169806b45287ac81226eca24a6766922e4e0f7d50c0743b",
+      "result_sha256": "366191310eece3f8273be0378c990cc7626cf4b546b0fbd3afbfb1cafbe1b83e",
+      "result_bytes": 3269,
+      "input_set": "variant",
+      "files": 6,
+      "input_bytes": 66619,
+      "live_input_bytes": 19,
+      "cpu": {
+        "os_cpu_count": 4,
+        "memory_limit_bytes": 32212254720,
+        "python": "3.13.18",
+        "arch": "x86_64"
+      },
+      "verified_all_input_hashes": true,
+      "model_loads": 1,
+      "correct": 4,
+      "completed": 7,
+      "workflow_completed": true,
+      "answers_correct": false,
+      "kernel_delete_http": 204,
+      "live_input_http": 201,
+      "torch": "2.11.0+cpu",
+      "transformers": "5.20.2",
+      "device": "cpu",
+      "dtype": "float32",
+      "tasks": [
+        {
+          "id": "extract",
+          "answer": "14:30",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 1.4543,
+          "tokens": 6
+        },
+        {
+          "id": "lookup",
+          "answer": "K17",
+          "finish": "stop",
+          "passed": false,
+          "seconds": 1.0633,
+          "tokens": 4
+        },
+        {
+          "id": "sum",
+          "answer": "7 + 19 + 5 = 31\n\nPrint only the two-digit result: **31**.",
+          "finish": "stop",
+          "passed": false,
+          "seconds": 3.7394,
+          "tokens": 26
+        },
+        {
+          "id": "classify",
+          "answer": "refund",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 0.7253,
+          "tokens": 2
+        },
+        {
+          "id": "translate",
+          "answer": "Osaka",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 1.0401,
+          "tokens": 3
+        },
+        {
+          "id": "binary",
+          "answer": "40",
+          "finish": "stop",
+          "passed": false,
+          "seconds": 0.8795,
+          "tokens": 3
+        },
+        {
+          "id": "live",
+          "answer": "K9Z7",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 0.819,
+          "tokens": 5
+        }
+      ]
+    },
+    {
+      "trial": "qwen-custom",
+      "engine": "qwen-cpu",
+      "model_source": "qwen-lm/qwen-3/transformers/0.6b/1",
+      "requested_shape": "None",
+      "internet": true,
+      "timeout_seconds": 900,
+      "events_utc": {
+        "accepted": "2026-12-26T05:44:03.749265+00:00",
+        "worker_ready": "2026-12-26T05:44:25.597785+00:00",
+        "executing": "2026-12-26T05:44:28.113019+00:00",
+        "result": "2026-12-26T05:45:33.493316+00:00",
+        "kernel_delete": "2026-12-26T05:45:36.480841+00:00",
+        "cancel_accepted": "2026-12-26T05:45:37.108603+00:00"
+      },
+      "worker_start": "2026-12-26T05:44:28Z",
+      "worker_finish": "2026-12-26T05:45:33Z",
+      "time_to_connection_seconds": 21.849,
+      "worker_seconds": 65,
+      "command_sha256": "36e3787d635201ff47d4ee14d82c7659cd976a06c222a8d77d35fcbedbc6ff24",
+      "result_sha256": "5088037a724b16b1f14a773cdd5db56afcbc49b6af0b8e744f39da6427828d47",
+      "result_bytes": 3236,
+      "input_set": "custom",
+      "files": 4,
+      "input_bytes": 474,
+      "live_input_bytes": 70,
+      "cpu": {
+        "os_cpu_count": 4,
+        "memory_limit_bytes": 32212254720,
+        "python": "3.13.18",
+        "arch": "x86_64"
+      },
+      "verified_all_input_hashes": true,
+      "model_loads": 1,
+      "correct": 2,
+      "completed": 4,
+      "workflow_completed": true,
+      "answers_correct": false,
+      "kernel_delete_http": 204,
+      "live_input_http": 201,
+      "torch": "2.11.0+cpu",
+      "transformers": "5.20.2",
+      "device": "cpu",
+      "dtype": "float32",
+      "git": {
+        "mode": "temporary-bare-remote",
+        "branch_verified": true,
+        "fixture_bytes": 2097152
+      },
+      "tasks": [
+        {
+          "id": "code",
+          "answer": "P4",
+          "finish": "stop",
+          "passed": false,
+          "seconds": 0.8903,
+          "tokens": 3
+        },
+        {
+          "id": "time",
+          "answer": "午前10時15分 → 10:15",
+          "finish": "stop",
+          "passed": false,
+          "seconds": 3.3008,
+          "tokens": 16
+        },
+        {
+          "id": "label",
+          "answer": "refund",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 0.7266,
+          "tokens": 2
+        },
+        {
+          "id": "live",
+          "answer": "Z8Q3",
+          "finish": "stop",
+          "passed": true,
+          "seconds": 1.0836,
+          "tokens": 5
+        }
+      ]
+    }
+  ]
+}

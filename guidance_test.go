@@ -39,7 +39,7 @@ func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 	fields := map[string][]string{
 		"upload_dataset_file":                {"bytes", "local_dataset_create", "--keep-tabular"},
 		"get_dataset_info":                   {"is_private", "current_version_number", "READY", "list_dataset_files"},
-		"get_dataset_status":                 {"ownerSlug", "datasetSlug", "READY", "local_dataset_lookup", "get_dataset_info"},
+		"get_dataset_status":                 {"ownerSlug", "datasetSlug", "READY", "local_dataset_lookup", "get_dataset_info", "retry only the read"},
 		"list_dataset_files":                 {"datasetVersionNumber", "pageToken", "SHA-256", "/kaggle/input", "dataset_sources", "datasetDataSources"},
 		"cancel_notebook_session":            {"kernelSessionId", "Jupyter", "quota"},
 		"list_notebook_session_output":       {"versionLabel", "local_kernel_logs", "local_kernel_result"},

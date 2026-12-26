@@ -1,0 +1,6 @@
+{"id":"extract","source":"brief.txt","prompt":"会議の開始時刻を24時間制のHH:MMだけで答えてください。"}
+{"id":"lookup","source":"inventory.csv","prompt":"Which item has the largest quantity? Return its item code only."}
+{"id":"sum","source":"inventory.csv","prompt":"Add all three quantities. Reply with the integer only."}
+{"id":"classify","source":"ticket.json","prompt":"Classify this support ticket. Reply with one label only: refund, shipping, or account."}
+{"id":"translate","source":"brief.txt","prompt":"Translate just the city name in this note into English. Reply with the English name only."}
+{"id":"binary","source":"levels.bin","prompt":"These numbers are unsigned byte values. Reply with their maximum as an integer only."}

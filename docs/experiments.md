@@ -2,6 +2,12 @@
 
 See the [agent evaluation in Japanese](agent-readiness-ja.md) for the
 operational boundaries, handoff tests and Kaggle Models timing results.
+The [multi-task guide in Japanese](task-sessions-ja.md) covers staging, a
+single model load, session files, Git commits, branch transfer and draft PRs.
+Use [stage_tasks.py](../examples/stage_tasks.py) to create a private input
+workspace, [run_tasks.py](../examples/run_tasks.py) to prepare a batch or
+execute an interactive workload and [verify_task_commit.py](../examples/verify_task_commit.py)
+to check a small returned Git bundle independently.
 
 ## Read the guide over MCP
 

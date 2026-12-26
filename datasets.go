@@ -144,7 +144,7 @@ func uploadReply(w http.ResponseWriter, m message, rec datasetReceipt, dispatche
 	owner, slug, _ := strings.Cut(rec.Dataset, "/")
 	result := map[string]any{"receipt": rec, "dispatched": dispatched, "source": "kaggle_cli",
 		"next_read": map[string]any{"tool": "get_dataset_status", "arguments": map[string]any{"request": map[string]any{"ownerSlug": owner, "datasetSlug": slug}}},
-		"guidance":  "Check READY, version 1, privacy, file names and sizes. Verify SHA-256 under /kaggle/input. If uncertain, reconcile this exact reference before any new upload."}
+		"guidance":  "If an initial read is empty or unreadable, retry only that read with backoff. Check READY, version 1, privacy, file names and sizes. Verify SHA-256 under /kaggle/input. If uncertain, reconcile this exact reference before any new upload."}
 	unknown := rec.State != "submitted" && m.Params.Name == "local_dataset_create"
 	if unknown {
 		result["error_kind"] = "outcome_unknown"

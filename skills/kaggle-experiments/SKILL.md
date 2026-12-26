@@ -38,7 +38,8 @@ Check results for the requested arguments before trusting them.
    `owner`, `file_count` and `files`. Each file needs `name`, `encoding`
    (`utf8` or `base64`), `content` and the original bytes' `sha256`. Limit
    the request to 32 files and 1 MiB decoded. After a disconnect use
-   `local_dataset_lookup` with that ID. For larger input use a dedicated
+   `local_dataset_lookup` with that ID. If the first status reply is empty or
+   unreadable, retry only the read with backoff. For larger input use a dedicated
    folder with dataset metadata and `kaggle datasets create --path DIR --keep-tabular`
    without the public flag. Keep secrets outside input files and code.
 3. Confirm `get_dataset_status` is READY, verify privacy and version with
@@ -80,4 +81,6 @@ remote HEAD. Open a draft PR only if requested. Use a scoped worker secret.
 Never copy host credentials. Reconcile ambiguous writes before retrying.
 
 See the [repository examples](https://github.com/TakashiSasaki/kaggle-mcp-proxy/tree/main/examples)
-for the task runner, session cleanup and independent checks.
+for the task runner, session cleanup and independent checks. The
+[multi-task guide](https://github.com/TakashiSasaki/kaggle-mcp-proxy/blob/main/docs/task-sessions-ja.md)
+includes staging recovery with `--resume` and Git submission options.
