@@ -371,13 +371,23 @@ func TestBatchObserveUnknownOutcome(t *testing.T) {
 	for _, variant = range []string{"matching", "different_code", "different_version", "private_missing", "device_changed",
 		"gpu_disabled", "tpu_flag_missing", "inputs_changed", "unversioned", "unversioned_and_changed",
 		"different_input_version", "unexpected_competition", "unavailable"} {
-		w, env := callMCP(t, freshProxy(s), mcpBody("local_batch_lookup", map[string]string{"run_id": rec.RunID}))
+		w, env := callMCP(t, freshProxy(s), mcpBody("local_batch_lookup", map[string]any{"run_id": rec.RunID, "include_result": true}))
 		if readReceipt(t, env) != rec || strings.Contains(w.Body.String(), "hello-secret") || strings.Contains(w.Body.String(), "private endpoint") {
 			t.Errorf("receipt changed or content exposed: %s", w.Body.String())
 		}
-		var data struct{ Observation map[string]any }
+		var data struct {
+			Observation map[string]any
+			Skipped     string `json:"result_skipped"`
+		}
 		if json.Unmarshal(env.Result.StructuredContent, &data) != nil || data.Observation["metadata_verified"] != (variant == "matching") {
 			t.Fatalf("%s: %+v", variant, data)
+		}
+		wantSkip := "metadata_unverified"
+		if variant == "matching" {
+			wantSkip = "scheduler_not_complete"
+		}
+		if data.Skipped != wantSkip {
+			t.Errorf("%s: unexpected result skip %s", variant, data.Skipped)
 		}
 		if variant == "matching" && (data.Observation["scheduler_status"] != "QUEUED" || data.Observation["terminal"] != false) {
 			t.Fatal("missing CLI status")
@@ -417,6 +427,66 @@ func TestBatchShapeAndPrivacy(t *testing.T) {
 		}
 		if (shape == "None") != (p["machineShapeNullable"] == nil) {
 			t.Fatal("incorrect CPU shape")
+		}
+	}
+}
+
+func TestBatchLookupResult(t *testing.T) {
+	a := batchExample()
+	var ref, body string
+	var requests int
+	s := proxyForTest(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "www.kaggleusercontent.com" {
+			return fakeHTTP(200, body), nil
+		}
+		name, req := decodeInternalCall(t, r)
+		if name == "download_notebook_output" {
+			requests++
+			if req["versionNumber"] != float64(1) || req["filePath"] != "result.json" || req["ownerSlug"].(string)+"/"+req["kernelSlug"].(string) != ref {
+				t.Errorf("wrong result request %v", req)
+			}
+			return fakeToolResponse(map[string]any{"url": "https://www.kaggleusercontent.com/private-link"}), nil
+		}
+		if name != "get_notebook_info" {
+			t.Errorf("unexpected call %s", name)
+		}
+		return fakeToolResponse(map[string]any{"metadata": map[string]any{"ref": ref, "current_version_number": 1, "language": "python", "kernel_type": "script", "is_private": true, "enable_internet": false, "machine_shape": a.Shape, "enable_gpu": true, "enable_tpu": false, "model_data_sources": a.Models, "kernel_data_sources": a.Kernels, "dataset_data_sources": a.Datasets}, "blob": map[string]any{"source": a.Code}}), nil
+	})
+	rec, _, err := s.beginBatch(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref = rec.Notebook
+	s.kaggleBin = filepath.Join(t.TempDir(), "kaggle")
+	if err := os.WriteFile(s.kaggleBin, []byte("#!/bin/sh\necho 'nb has status \"KernelWorkerStatus.COMPLETE\"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"run_id": rec.RunID}
+	callMCP(t, s, mcpBody("local_batch_lookup", args))
+	args["include_result"] = true
+	args["refresh"] = false
+	w, _ := callMCP(t, s, mcpBody("local_batch_lookup", args))
+	if requests != 0 || !strings.Contains(w.Body.String(), "invalid_argument") {
+		t.Fatal(w.Body.String())
+	}
+	delete(args, "refresh")
+	for _, tc := range []struct{ value, want string }{{"true", "success"}, {"false", "failure"}, {`"true"`, "unknown"}, {"null", "unknown"}, {"wrong", "run_id_mismatch"}} {
+		body = `{"run_id":"` + rec.RunID + `","success":` + tc.value + `}`
+		if tc.value == "wrong" {
+			body = `{"run_id":"other","success":true,"secret":"wrong-job"}`
+		}
+		w, env := callMCP(t, s, mcpBody("local_batch_lookup", args))
+		var got struct {
+			Result struct {
+				Status string `json:"reported_status"`
+			}
+			Error struct {
+				Kind string `json:"error_kind"`
+			} `json:"result_error"`
+			Verified bool `json:"application_verified"`
+		}
+		if readReceipt(t, env) != rec || json.Unmarshal(env.Result.StructuredContent, &got) != nil || got.Verified || got.Result.Status+got.Error.Kind != tc.want || strings.Contains(w.Body.String(), "wrong-job") || strings.Contains(w.Body.String(), "private-link") {
+			t.Fatal(w.Body.String())
 		}
 	}
 }

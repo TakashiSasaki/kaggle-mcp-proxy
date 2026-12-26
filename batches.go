@@ -46,10 +46,12 @@ var (
 	}
 	batchLookupTool = map[string]any{
 		"name":        "local_batch_lookup",
-		"description": "Recover a local_batch_submit receipt by run_id, including ambiguous attempts. Check saved source, inputs, settings and scheduler_status. A submitted receipt does not confirm allocation. For QUEUED poll the same version with local_kernel_status. If input versions are missing verify mounted hashes. Never submits or cancels.",
+		"description": "Recover a local_batch_submit receipt by run_id. With include_result=true, inspect result.reported_status and untrusted result.report after COMPLETE. Check saved source, inputs, settings and scheduler_status. A submitted receipt does not confirm allocation. For QUEUED poll the same version with local_kernel_status. If input versions are missing verify mounted hashes. Never submits or cancels.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id"},
-			"properties": map[string]any{"run_id": runIDSchema, "refresh": map[string]any{"type": "boolean", "description": "Check Kaggle now (default true). False only reads the local record."}},
+			"properties": map[string]any{"run_id": runIDSchema,
+				"include_result": map[string]any{"type": "boolean", "description": "With refresh=true, read result.json only after metadata matches and scheduler COMPLETE. Checks run_id. Default false."},
+				"refresh":        map[string]any{"type": "boolean", "description": "Check Kaggle now (default true). False only reads the local record."}},
 		},
 		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": true},
 	}
@@ -372,11 +374,16 @@ func (s *proxyServer) batchSubmit(ctx context.Context, w http.ResponseWriter, m 
 
 func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m message) {
 	a := struct {
-		RunID   string `json:"run_id"`
-		Refresh bool   `json:"refresh"`
+		RunID         string `json:"run_id"`
+		Refresh       bool   `json:"refresh"`
+		IncludeResult bool   `json:"include_result"`
 	}{Refresh: true}
 	if !strictArguments(m, &a) || !validRunID(a.RunID) {
 		toolFailure(w, m, "invalid_argument", "Provide the run_id used by local_batch_submit.")
+		return
+	}
+	if a.IncludeResult && !a.Refresh {
+		toolFailure(w, m, "invalid_argument", "include_result requires refresh=true.")
 		return
 	}
 	rec, err := s.readBatch(a.RunID)
@@ -391,7 +398,24 @@ func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m 
 	result := map[string]any{"receipt": rec, "application_verified": false,
 		"note": "The receipt describes submission only. No job was started, retried or cancelled by this lookup."}
 	if a.Refresh {
-		result["observation"] = s.observeBatch(ctx, rec)
+		obs := s.observeBatch(ctx, rec)
+		result["observation"] = obs
+		if a.IncludeResult {
+			switch {
+			case obs["metadata_verified"] != true:
+				result["result_skipped"] = "metadata_unverified"
+			case obs["scheduler_status"] != "COMPLETE":
+				result["result_skipped"] = "scheduler_not_complete"
+			default:
+				kernel := obs["kernel"].(string)
+				out, kind, detail := s.readKernelResult(ctx, resultArgs{Kernel: kernel, File: "result.json", RunID: &rec.RunID})
+				if kind != "" {
+					result["result_error"] = map[string]string{"error_kind": kind, "error": detail}
+				} else {
+					result["result"] = out
+				}
+			}
+		}
 	}
 	replyJSON(w, m.ID, result, false)
 }

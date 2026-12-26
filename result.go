@@ -138,13 +138,15 @@ func validObject(raw []byte) bool {
 	return value(0)
 }
 
+type resultArgs struct {
+	Kernel string  `json:"kernel"`
+	File   string  `json:"file_name"`
+	RunID  *string `json:"expected_run_id"`
+	SHA    *string `json:"expected_sha256"`
+}
+
 func (s *proxyServer) kernelResult(ctx context.Context, w http.ResponseWriter, m message) {
-	var a struct {
-		Kernel string  `json:"kernel"`
-		File   string  `json:"file_name"`
-		RunID  *string `json:"expected_run_id"`
-		SHA    *string `json:"expected_sha256"`
-	}
+	var a resultArgs
 	a.File = "result.json"
 	if !strictArguments(m, &a) || !kernelRef.MatchString(a.Kernel) || strings.Count(a.Kernel, "/") != 2 ||
 		len(a.File) > 256 || !resultName.MatchString(a.File) ||
@@ -153,11 +155,19 @@ func (s *proxyServer) kernelResult(ctx context.Context, w http.ResponseWriter, m
 		toolFailure(w, m, "invalid_argument", "Expected owner/notebook/version, a relative JSON path and valid optional checks.")
 		return
 	}
+	out, kind, detail := s.readKernelResult(ctx, a)
+	if kind != "" {
+		toolFailure(w, m, kind, detail)
+		return
+	}
+	replyJSON(w, m.ID, out, false)
+}
+
+func (s *proxyServer) readKernelResult(ctx context.Context, a resultArgs) (map[string]any, string, string) {
 	parts := strings.Split(a.Kernel, "/")
 	version, err := strconv.ParseInt(parts[2], 10, 32)
 	if err != nil {
-		toolFailure(w, m, "invalid_argument", "Invalid notebook version.")
-		return
+		return nil, "invalid_argument", "Invalid notebook version."
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -165,37 +175,41 @@ func (s *proxyServer) kernelResult(ctx context.Context, w http.ResponseWriter, m
 		"ownerSlug": parts[0], "kernelSlug": parts[1], "versionNumber": version, "filePath": a.File,
 	})
 	if err != nil || obj["error"] != nil {
-		toolFailure(w, m, "output_lookup_failed", "Could not resolve that output. Check notebook version, scheduler status and file name.")
-		return
+		return nil, "output_lookup_failed", "Could not resolve that output. Check notebook version, scheduler status and file name."
 	}
 	link, _ := obj["url"].(string)
 	raw, kind := s.fetchResult(ctx, link)
 	if kind != "" {
-		toolFailure(w, m, kind, "No complete output was retrieved. Check the version, scheduler status and file size. Do not resubmit on this evidence.")
-		return
+		return nil, kind, "No complete output was retrieved. Check the version, scheduler status and file size. Do not resubmit on this evidence."
 	}
 	sha := digest(raw)
 	if a.SHA != nil && !strings.EqualFold(sha, *a.SHA) {
-		toolFailure(w, m, "sha256_mismatch", "Output differs from the expected file digest.")
-		return
+		return nil, "sha256_mismatch", "Output differs from the expected file digest."
 	}
 	var report map[string]json.RawMessage
 	if !validObject(raw) || json.Unmarshal(raw, &report) != nil {
-		toolFailure(w, m, "invalid_report", "Expected one UTF-8 JSON object without duplicate keys (maximum depth 64).")
-		return
+		return nil, "invalid_report", "Expected one UTF-8 JSON object without duplicate keys (maximum depth 64)."
 	}
 	if a.RunID != nil {
 		var id string
 		if json.Unmarshal(report["run_id"], &id) != nil || id != *a.RunID {
-			toolFailure(w, m, "run_id_mismatch", "The output did not contain the expected run_id.")
-			return
+			return nil, "run_id_mismatch", "The output did not contain the expected run_id."
 		}
 	}
-	replyJSON(w, m.ID, map[string]any{
+	out := map[string]any{
 		"kernel": a.Kernel, "file_name": a.File, "bytes": len(raw), "sha256": sha,
 		"run_id_checked": a.RunID != nil, "sha256_checked": a.SHA != nil,
 		"source": "kaggle_mcp_download_notebook_output", "application_verified": false,
 		"report":      json.RawMessage(raw),
 		"uncertainty": "The report is notebook output. Check the scheduler, reported success, device and numerical results separately.",
-	}, false)
+	}
+	switch string(report["success"]) {
+	case "true":
+		out["reported_status"] = "success"
+	case "false":
+		out["reported_status"] = "failure"
+	default:
+		out["reported_status"] = "unknown"
+	}
+	return out, "", ""
 }
