@@ -254,7 +254,7 @@ func (s *proxyServer) listSessions(w http.ResponseWriter, m message) {
 	}
 	replyJSON(w, m.ID, map[string]any{"sessions": result, "note": "Persisted local observations only; query Kaggle to determine current state. outcome_unknown must not be blindly retried."}, false)
 }
-func (s *proxyServer) recoverSession(w http.ResponseWriter, m message) {
+func (s *proxyServer) recoverSession(ctx context.Context, w http.ResponseWriter, m message) {
 	var a struct {
 		RecordID          string `json:"record_id"`
 		IncludeConnection bool   `json:"include_connection"`
@@ -285,7 +285,7 @@ func (s *proxyServer) recoverSession(w http.ResponseWriter, m message) {
 		return
 	}
 	b, _ := json.Marshal(map[string]string{"name": rec.Operation})
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, s.operationURL, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.operationURL, bytes.NewReader(b))
 	if err != nil {
 		replyJSON(w, m.ID, map[string]any{"error": "cannot create request"}, true)
 		return
@@ -304,19 +304,59 @@ func (s *proxyServer) recoverSession(w http.ResponseWriter, m message) {
 		return
 	}
 	var obj map[string]any
-	if json.Unmarshal(raw, &obj) != nil {
+	if json.Unmarshal(raw, &obj) != nil || obj == nil || (obj["name"] != nil && obj["name"] != rec.Operation) {
 		replyJSON(w, m.ID, map[string]any{"error": "invalid operation response"}, true)
 		return
 	}
-	done, _ := obj["done"].(bool)
-	result := map[string]any{"record_id": rec.ID, "session_id": rec.SessionID, "operation": rec.Operation, "done": done}
-	if obj["error"] != nil {
-		result["operation_error"] = obj["error"]
+	if _, valid := obj["done"].(bool); obj["done"] != nil && !valid {
+		replyJSON(w, m.ID, map[string]any{"error": "invalid operation status"}, true)
+		return
 	}
-	if done && a.IncludeConnection && obj["response"] != nil {
-		result["connection"] = obj["response"]
-	}
+	result := sessionObservation(rec, obj, a.IncludeConnection, time.Now().UTC())
 	replyJSON(w, m.ID, result, false)
+}
+
+// GetOperation remembers the creation even after a session ends. Its done
+// flag cannot tell us whether that worker is still running. An imported
+// record's timestamp is local registration time, not Kaggle acceptance.
+func sessionObservation(rec sessionRecord, obj map[string]any, includeConnection bool, observed time.Time) map[string]any {
+	done, _ := obj["done"].(bool)
+	result := map[string]any{
+		"record_id": rec.ID, "session_id": rec.SessionID, "operation": rec.Operation,
+		"done": done, "local_state": rec.State, "observed_at": observed.Format(time.RFC3339Nano),
+		"note": "This is an interactive creation operation. It cannot prove current session status, device allocation or quota release.",
+	}
+	if ack, err := time.Parse(time.RFC3339Nano, rec.UpdatedAt); err == nil && rec.State == "submitted" && !ack.After(observed) {
+		result["seconds_since_acknowledgement"] = int64(observed.Sub(ack) / time.Second)
+	}
+	switch {
+	case obj["error"] != nil:
+		// Upstream messages can contain credentials and arbitrary notebook
+		// data. Preserve only a numeric RPC code for diagnostics.
+		failure := map[string]any{"details_omitted": true}
+		if e, ok := obj["error"].(map[string]any); ok {
+			if n, ok := e["code"].(float64); ok && n == float64(int32(n)) {
+				failure["code"] = int32(n)
+			}
+		}
+		result["operation_error"] = failure
+		result["next"] = "Creation reported an error. Check this exact session and clean up if necessary before considering another request."
+	case !done:
+		result["next_read"] = map[string]any{"tool": "local_session_recover", "arguments": map[string]any{"record_id": rec.ID}}
+		result["next"] = "Back off and poll the same operation. Check get_accelerator_quota again after cleanup. Its time_used can change during startup. Do not create a duplicate."
+	case obj["response"] == nil:
+		result["next"] = "Creation finished without connection data. Inspect the operation and session before any retry. Clean up your verified session if necessary."
+	default:
+		result["next"] = "Verify the session ID. Use a trusted Jupyter client with include_connection=true and check devices and mounts. Keep connection data secret. Delete your kernel and use cancel_notebook_session with your verified kernelSessionId when finished."
+		if includeConnection {
+			result["connection"] = obj["response"]
+		}
+	}
+	if rec.State == "cancellation_requested" {
+		delete(result, "next_read")
+		result["next"] = "Cancellation was already requested. Check get_accelerator_quota and session state separately. A completed creation operation can outlive the worker."
+	}
+	return result
 }
 
 func (s *proxyServer) registerSession(w http.ResponseWriter, m message) {

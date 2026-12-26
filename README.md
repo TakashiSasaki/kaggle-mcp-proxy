@@ -86,7 +86,7 @@ python3 -B -m unittest discover -s examples
 
 For a build, set `-ldflags "-X main.version=..."`. Configure `KAGGLE_PROXY_ADDR` only for `127.0.0.1`. The process needs the Kaggle CLI at `~/.local/bin/kaggle`.
 
-For a user systemd service, install [drain.conf](deploy/systemd/kaggle-mcp-proxy.service.d/drain.conf) under `~/.config/systemd/user/kaggle-mcp-proxy.service.d/` and run `systemctl --user daemon-reload`. The initial stop signal goes to the proxy so CLI children can finish during its 60-second HTTP shutdown window. Longer calls may still be interrupted. A snapshot containing only the CLI version notice counts as empty and incomplete. The raw log and byte counts remain intact.
+For a user systemd service, install [drain.conf](deploy/systemd/kaggle-mcp-proxy.service.d/drain.conf) under `~/.config/systemd/user/kaggle-mcp-proxy.service.d/` and run `systemctl --user daemon-reload`. The initial stop signal goes to the proxy so CLI children can finish. From 0.3.9 the HTTP shutdown window is 125 seconds to cover a single 120-second upstream request. The systemd stop timeout is 150 seconds. Longer calls may still be interrupted. A snapshot containing only the CLI version notice counts as empty and incomplete. The raw log and byte counts remain intact.
 
 For low-volume live logs the optional [live-logs.conf](deploy/systemd/kaggle-mcp-proxy.service.d/live-logs.conf) selects the absolute Python interpreter of the Kaggle CLI environment. Adjust the path if needed. Only `kernels logs -f` uses the embedded [entry point](scripts/follow_logs.py). It changes Requests line buffering for SSE to one byte and decodes UTF-8 in the isolated subprocess. This can cost more CPU on verbose streams. Unset `KAGGLE_PROXY_FOLLOW_PYTHON` to restore standard CLI buffering. Persisted logs always use the standard CLI.
 
@@ -97,6 +97,17 @@ For low-volume live logs the optional [live-logs.conf](deploy/systemd/kaggle-mcp
 - `local_sessions_list` lists persisted observations. `submitted` is not proof that resources are allocated. `outcome_unknown` means creation may or may not have happened: check Kaggle before retrying. `cancellation_requested` is an observation, not independent confirmation of termination.
 - `local_session_recover` looks up a recorded operation in Kaggle. It does not create, retry or cancel a session. `include_connection` defaults to false; explicitly setting it to true returns the live operation's connection response, which can contain Jupyter credentials. Treat that response as a secret. Credentials are not stored in the ledger.
 - `local_session_register` idempotently records a previously known matching numeric session ID and `operations/create-kernel-session/<id>` operation. Registration is local and does not verify or mutate the remote session. Use recovery to check it.
+
+From 0.3.9, a dispatched create or cancellation can finish recording its reply
+after the client disconnects. There is no automatic retry. Match the
+notebook and operation in `local_sessions_list`. The recovery response now
+includes `local_state`, `observed_at`, a `next` hint and, while pending,
+`next_read` with the same record ID and no credentials. A submitted record
+can also show `seconds_since_acknowledgement`. Imported and cancellation
+timestamps cannot establish that interval. A completed operation can have
+an `operation_error` or refer to an ended session. For privacy, only the
+numeric error code, when present, and `details_omitted` are returned on
+operation failure. Check actual hardware and results in Jupyter.
 
 If the process fails after Kaggle accepts a creation but before the response is saved, only the intent may remain. An operation ID cannot be reconstructed from that intent: inspect Kaggle state and register a verified ID rather than resubmitting blindly. A corrupt or unwritable ledger fails closed before creation; if recording a returned operation fails, the error includes safe identifiers where available and warns against retry. Concurrent writers use an advisory file lock; do not run independent copies against different state directories for the same session workflow.
 

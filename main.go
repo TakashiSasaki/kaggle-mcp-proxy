@@ -71,7 +71,7 @@ var additions = []map[string]any{
 	},
 	{
 		"name":        "local_session_recover",
-		"description": "Poll an interactive creation operation from local_sessions_list. Check done and operation_error before connecting. Verify hardware inside Jupyter. Keep connection data secret. Delete your kernel and call cancel_notebook_session with the verified session ID when finished. This read never restarts a session.",
+		"description": "Poll an interactive creation operation from local_sessions_list. While pending, follow next_read with backoff. Check local_state, done and operation_error before connecting. A finished creation can outlive the worker. Verify devices in Jupyter. Keep connection data secret. Delete your kernel and call cancel_notebook_session with the verified session ID when finished. This read never restarts a session.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"record_id":          map[string]any{"type": "string", "description": "32-character local_sessions_list record_id for this creation operation."},
 			"include_connection": map[string]any{"type": "boolean", "description": "Default false. Enable only in a trusted client connecting to Jupyter. Both the URL path and token are credentials. Never log or display them."},
@@ -563,7 +563,7 @@ func (s *proxyServer) runLocal(ctx context.Context, w http.ResponseWriter, m mes
 	case "local_sessions_list":
 		s.listSessions(w, m)
 	case "local_session_recover":
-		s.recoverSession(w, m)
+		s.recoverSession(ctx, w, m)
 	case "local_session_register":
 		s.registerSession(w, m)
 	case "local_kernel_logs":
@@ -996,6 +996,10 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	sendCtx := r.Context()
+	if sendCtx.Err() != nil {
+		return
+	}
 	var recordID string
 	if m.Method == "tools/call" && m.Params.Name == "create_notebook_session" {
 		recordID, err = s.beginSession(m)
@@ -1004,7 +1008,17 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	req, err := s.upstreamRequest(r.Context(), b, token, m.Params.Name)
+	if recordID != "" || (m.Method == "tools/call" && m.Params.Name == "cancel_notebook_session") {
+		// Keep a single dispatched create/cancel alive long enough to record
+		// the reply after a client disconnect. Never retry the mutation.
+		if sendCtx.Err() != nil {
+			return
+		}
+		var cancel context.CancelFunc
+		sendCtx, cancel = context.WithTimeout(context.WithoutCancel(sendCtx), defaultHTTPTimeout)
+		defer cancel()
+	}
+	req, err := s.upstreamRequest(sendCtx, b, token, m.Params.Name)
 	if err != nil {
 		writeJSONRPCError(w, http.StatusInternalServerError, m.ID, -32603, "failed to construct upstream request", map[string]any{
 			"source":      "local_proxy",
@@ -1203,7 +1217,7 @@ func serve(ctx context.Context, s *http.Server, listener net.Listener) error {
 	case err := <-stopped:
 		return err
 	case <-ctx.Done():
-		drain, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		drain, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout+5*time.Second)
 		defer cancel()
 		return s.Shutdown(drain)
 	}

@@ -41,7 +41,7 @@ func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 		"list_notebook_session_output":       {"versionLabel", "local_kernel_logs", "local_kernel_result"},
 		"download_notebook_output":           {"versionNumber", "filePath", "signed links", "expected_run_id"},
 		"search_notebooks":                   {"PublicAndUsersPrivate", "DateCreated", "get_notebook_info"},
-		"get_accelerator_quota":              {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", cpuGuidance},
+		"get_accelerator_quota":              {"time_used", "time_reserved", "total_time_allowed", "quota_refresh_time", "session slot", "cleanup", "interactive", cpuGuidance},
 		"create_notebook_session":            {"get_accelerator_quota", "local_sessions_list", "local_session_recover", "record_id", "cancel_notebook_session", "machineShapeNullable", "secret", "local_batch_submit", "Jupyter client"},
 		"save_notebook":                      {"local_batch_submit", "CPU-only", "GPU", "TPU", "timeout", "model_consent_required"},
 		"list_models":                        {"local_model_catalog", "fields_omitted", "next_page_token"},
@@ -111,7 +111,7 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	requireGuidance(t, tools["local_batch_submit"], "model_consent_required", "user", "batch_gpu_session_limit", "flat arguments", "create_notebook_session", "cleanup")
 	requireGuidance(t, tools["local_sessions_list"], "record_id", "local_session_recover", "outcome_unknown")
 	requireGuidance(t, tools["local_session_register"], "session_id", "local_sessions_list", "operation")
-	requireGuidance(t, tools["local_session_recover"], "operation_error", "Jupyter", "cancel_notebook_session", "secret")
+	requireGuidance(t, tools["local_session_recover"], "operation_error", "Jupyter", "cancel_notebook_session", "secret", "local_state", "next_read")
 	requireGuidance(t, tools["local_kernel_logs"], "persisted", "follow", "incomplete", "local_kernel_result")
 	requireGuidance(t, tools["local_kernel_delete"], "irreversible", "entire notebook", "cancel_notebook_session")
 	requireGuidance(t, tools["local_model_catalog"], "local_batch_submit.model_sources")
