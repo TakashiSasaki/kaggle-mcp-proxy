@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -102,10 +104,36 @@ func savedVersion(obj map[string]any) string {
 	return ""
 }
 
+// Only retain allowlisted session-limit fields, never arbitrary save text.
+var batchLimitPattern = regexp.MustCompile(`(?i)^maximum batch (GPU|TPU|CPU) session count of ([1-9][0-9]{0,3}) reached[.]?$`)
+
+func batchLimitMessage(value any) string {
+	message, _ := value.(string)
+	if obj, ok := value.(map[string]any); ok {
+		message, _ = obj["message"].(string)
+	}
+	if len(message) > 128 {
+		return ""
+	}
+	return batchLimitPattern.FindString(strings.TrimSpace(message))
+}
+
+func (rec *batchRecord) setSaveProblem(problem string) {
+	if fields := batchLimitPattern.FindStringSubmatch(problem); fields != nil {
+		rec.Problem = "batch_" + strings.ToLower(fields[1]) + "_session_limit"
+		rec.SessionLimit, _ = strconv.Atoi(fields[2])
+		return
+	}
+	rec.Problem = problem
+}
+
 func saveProblem(obj map[string]any) string {
 	if v := obj["error"]; v != nil && v != "" && v != false {
 		if modelErrorText(v) == consentRequired {
 			return saveConsentRequired
+		}
+		if message := batchLimitMessage(v); message != "" {
+			return message
 		}
 		return "save_error"
 	}
@@ -137,6 +165,13 @@ func markSaveErrors(data []byte, ct string) ([]byte, bool) {
 	}
 	if !ok || decodeNumbers(raw, &response) != nil {
 		return nil, false
+	}
+	if msg := upstreamErrorKind(raw, batchLimitMessage); msg != "" {
+		var rec batchRecord
+		rec.setSaveProblem(msg)
+		return withSaveWarning(raw, "application/json", map[string]any{
+			"error_kind": rec.Problem, "session_limit": rec.SessionLimit,
+			"uncertainty": "Check for a saved version. An available weekly quota does not imply a free batch session."})
 	}
 	if response.Result.IsError {
 		if modelErrorKind(raw) == consentRequired {

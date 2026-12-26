@@ -93,6 +93,9 @@ func (s *proxyServer) callKaggle(ctx context.Context, name string, request any) 
 				return nil, errors.New(kind)
 			}
 		case "save_notebook":
+			if msg := upstreamErrorKind(raw, batchLimitMessage); msg != "" {
+				return nil, errors.New(msg)
+			}
 			if modelErrorKind(raw) == consentRequired {
 				return nil, errors.New(saveConsentRequired)
 			}

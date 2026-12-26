@@ -181,6 +181,7 @@ type batchRecord struct {
 	Created         string `json:"created_at"`
 	Updated         string `json:"updated_at"`
 	Problem         string `json:"problem,omitempty"`
+	SessionLimit    int    `json:"session_limit,omitempty"`
 }
 
 type batchLedger struct {
@@ -344,10 +345,10 @@ func (s *proxyServer) batchSubmit(ctx context.Context, w http.ResponseWriter, m 
 			rec.State = "submitted"
 		}
 		if callErr != nil {
-			rec.Problem = callErr.Error()
+			rec.setSaveProblem(callErr.Error())
 		} else if problem := saveProblem(obj); problem != "" {
 			rec.State = "save_error"
-			rec.Problem = problem
+			rec.setSaveProblem(problem)
 		} else if rec.Version != 1 {
 			rec.State = "outcome_unknown"
 			rec.Problem = "unexpected_reference_or_version"
@@ -363,6 +364,11 @@ func (s *proxyServer) batchSubmit(ctx context.Context, w http.ResponseWriter, m 
 	if rec.State != "submitted" {
 		result["error_kind"] = rec.State
 		result["error"] = "A version may already exist. Do not submit again. Use local_batch_lookup with this run_id."
+		if rec.SessionLimit > 0 {
+			result["error_kind"] = rec.Problem
+			result["error"] = "Kaggle reported a batch session limit during save. A weekly quota balance does not establish slot availability."
+			result["next"] = "Check local_batch_lookup and the exact notebook version before any retry. Wait for a free session. Do not cancel other jobs without authorization."
+		}
 		if rec.Problem == saveConsentRequired {
 			result["error_kind"] = saveConsentRequired
 			result["user_action_required"] = true

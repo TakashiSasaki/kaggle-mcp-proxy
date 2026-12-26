@@ -506,3 +506,40 @@ func TestBatchLookupResult(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchSessionLimitRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		message, kind string
+		limit         int
+		toolError     bool
+	}{
+		{"Maximum batch GPU session count of 2 reached", "batch_gpu_session_limit", 2, false},
+		{"Maximum batch TPU session count of 1 reached.", "batch_tpu_session_limit", 1, true},
+		{"Maximum batch GPU session count of 2 reached https://private-link", "save_error", 0, false},
+		{"Maximum batch GPU session count of 2 reached private-link", "outcome_unknown", 0, true},
+	} {
+		sends := 0
+		s := batchProxyForTest(t, func(r *http.Request) (*http.Response, error) {
+			sends++
+			_, p := decodeInternalCall(t, r)
+			if tc.toolError {
+				return upstreamRejection(tc.message), nil
+			}
+			return fakeToolResponse(map[string]any{"ref": p["slugNullable"], "version_number": 1, "error": tc.message}), nil
+		})
+		for i := 0; i < 2; i++ {
+			got := catalogResult(t, freshProxy(s), "local_batch_submit", batchExample(), tc.kind)
+			rec := got["receipt"].(map[string]any)
+			if got["replayed"] != (i == 1) || (tc.limit > 0 && (rec["session_limit"] != float64(tc.limit) || rec["problem"] != tc.kind)) || (!tc.toolError && rec["version_number"] != float64(1)) {
+				t.Fatal(got)
+			}
+			raw, _ := json.Marshal(got)
+			if strings.Contains(string(raw), "private-link") {
+				t.Fatal("retained arbitrary save text")
+			}
+		}
+		if sends != 1 {
+			t.Fatal("replayed a save")
+		}
+	}
+}

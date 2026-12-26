@@ -68,6 +68,10 @@ func modelErrorText(value any) string {
 }
 
 func modelErrorKind(raw []byte) string {
+	return upstreamErrorKind(raw, modelErrorText)
+}
+
+func upstreamErrorKind(raw []byte, classify func(any) string) string {
 	var e struct {
 		Error  map[string]any `json:"error"`
 		Result struct {
@@ -81,17 +85,17 @@ func modelErrorKind(raw []byte) string {
 	if json.Unmarshal(raw, &e) != nil {
 		return ""
 	}
-	if kind := modelErrorText(e.Error); kind != "" {
+	if kind := classify(e.Error); kind != "" {
 		return kind
 	}
-	if kind := modelErrorText(e.Result.Structured["error"]); kind != "" {
+	if kind := classify(e.Result.Structured["error"]); kind != "" {
 		return kind
 	}
-	if kind := modelErrorText(e.Result.Structured["message"]); e.Result.IsError && kind != "" {
+	if kind := classify(e.Result.Structured["message"]); e.Result.IsError && kind != "" {
 		return kind
 	}
 	for _, part := range e.Result.Content {
-		if kind := modelErrorText(part.Text); e.Result.IsError && kind != "" {
+		if kind := classify(part.Text); e.Result.IsError && kind != "" {
 			return kind
 		}
 		if !e.Result.IsError && !strings.Contains(part.Text, `"error"`) {
@@ -103,7 +107,7 @@ func modelErrorKind(raw []byte) string {
 				if key == "message" && !e.Result.IsError {
 					continue
 				}
-				if kind := modelErrorText(obj[key]); kind != "" {
+				if kind := classify(obj[key]); kind != "" {
 					return kind
 				}
 			}
