@@ -76,6 +76,15 @@ descriptions matched in the latter. That process saw the updated data
 before another forced fetch. Check the descriptions as well as counts.
 Client cache refresh and a cloud-side tool update are distinct operations.
 
+On 2026-12-26, Codex CLI 0.180.0 returned no unique name match from
+`app/list`. We found the connector by the tool named
+`kaggle_mcp.local_batch_lookup` in `mcpServerStatus/list`, then used its
+connector ID for `app/read` and a filtered status read. Both exposed 87
+tools. After an attempted forced refresh, 17 top-level descriptions
+still differed from the 0.3.8 loopback catalog. The cached lookup schema
+also lacked `include_result`. Check the actual tool arguments and read
+the response hints before deciding to repeat a call.
+
 ### Choosing compute
 
 Pick the execution mode before reserving a worker. Both modes use this
@@ -92,6 +101,25 @@ and execute code. Keep connection details including URL paths in memory.
 Use `include_connection` only inside the trusted client. Do not paste its
 response into a chat, log or issue. Check actual devices and mounted files
 inside the worker. A cancellation acknowledgement can precede quota release.
+
+The [interactive client](../examples/run_interactive.py) runs a local
+example on an existing private Python script with the exact model input.
+It uses MCP for preflight, creation, recovery and cancellation. Code and
+results travel over the worker's authenticated Jupyter connection. The
+client does not save a new notebook version. Use a unique ID, a private
+output directory and a notebook you control. This command consumes
+accelerator time if a worker starts.
+
+```sh
+uv run examples/run_interactive.py e5-tpu --notebook "$OWNER/$SLUG" \
+  --run-id "$RUN_ID" --output "$RUN_DIR" --startup-seconds 600
+```
+
+The client writes the prepared request, event log and verified result
+under `$RUN_DIR/$RUN_ID/`. Keep all three private. A hard kill can prevent
+cleanup. If the event stream lacks `cancel_accepted`, reconcile the
+session ID and operation with `local_sessions_list` before proceeding.
+Use the [interactive walkthrough](glimmer-t4.md) for the Glimmer T4 example.
 
 If a save reports `batch_gpu_session_limit` or `batch_tpu_session_limit`,
 check `receipt.problem`, `session_limit` and any saved version. A queued
@@ -415,14 +443,21 @@ printed `source_sha256` with `--source-sha256` to check the receipt.
 | `mount-qwen` | CPU | 600 s | Qwen3-0.6B and Gemma 4 E2B IT |
 | `mount-gemma` | CPU | 1,200 s | Gemma 4 E2B IT |
 | `glimmer-cpu`, `glimmer-staged` | CPU | 1,500 s | Muse Glimmer 30B Q4_K_M, llama.cpp b13718 |
+| `glimmer-t4` | T4 | 1,500 s | Muse Glimmer 30B Q4_K_M, llama.cpp b13718 CUDA 12.8 |
 
-See the [CPU results and reproduction steps](glimmer-cpu.md).
-Only the two [Glimmer workloads](../examples/glimmer_cpu.py) enable internet. Each downloads
+See the [CPU results](glimmer-cpu.md) and [T4 interactive procedure and results](glimmer-t4.md).
+Only the three [Glimmer workloads](../examples/glimmer_cpu.py) enable internet. Each downloads
 the Ubuntu x64 runtime from GitHub and checks SHA-256 before extraction.
 The 17,306,324,000-byte text GGUF comes from a pinned third-party Kaggle
-Models input. Its size is checked, its digest is unknown. Use `glimmer-cpu` for direct loading with `--load-mode none`. The alternative `glimmer-staged` copies
-8 MiB blocks using eight threads into temporary storage and requires at
-least 1 GiB free beyond the model size. It memory-maps this temporary file
+Models input. The CPU probes verify its size. The T4 probe also checks the
+source bytes against a pinned digest during the copy. It requests a 1:1
+layer split when it detects two T4s. It checks layer offload, per-device
+buffers and sampled GPU activity during generation. On a single T4 it
+requests automatic fitting and allows partial offload. This case has not
+been measured. Use `glimmer-cpu` for direct loading with `--load-mode none`.
+Both `glimmer-staged` and `glimmer-t4` copy
+8 MiB blocks using eight threads into temporary storage and require at
+least 1 GiB free beyond the model size. Each memory-maps this temporary file
 and removes it when the temporary directory closes. Check `copy_seconds`
 and `ready_seconds` separately. The latter starts before the download.
 The two short

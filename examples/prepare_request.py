@@ -17,6 +17,7 @@ import qwen_generation
 T4 = "NvidiaTeslaT4"
 # Script, shape, session timeout, replacement constants, Kaggle Models inputs.
 WORKLOADS = {
+    "glimmer-t4": (glimmer_cpu, T4, 1500, {"LOAD_MODE": "staged", "TARGET": T4}, [glimmer_cpu.SOURCE]),
     "glimmer-cpu": (glimmer_cpu, "None", 1500, {}, [glimmer_cpu.SOURCE]),
     "glimmer-staged": (glimmer_cpu, "None", 1500, {"LOAD_MODE": "staged"}, [glimmer_cpu.SOURCE]),
     "cpu-profile": (cpu_profile, "None", 180, {}, []),

@@ -78,7 +78,7 @@ class PrepareTests(unittest.TestCase):
             builder.prepare("cpu-profile", "owner", self.run_id)
 
     def test_every_payload_records_the_worker_before_model_failure(self):
-        shapes = {"glimmer-cpu": "None", "glimmer-staged": "None",
+        shapes = {"glimmer-t4": "NvidiaTeslaT4", "glimmer-cpu": "None", "glimmer-staged": "None",
                   "cpu-profile": "None", "e5-cpu": "None", "mount-gemma": "None",
                   "mount-qwen": "None", "qwen-0.6b": "NvidiaTeslaT4", "qwen-1.7b": "NvidiaTeslaT4",
                   "e5-tpu": "TpuV5E8", "e5-t4": "NvidiaTeslaT4"}
@@ -94,6 +94,7 @@ class PrepareTests(unittest.TestCase):
                 exec(args["code"], scope)
                 self.assertEqual(scope["RUN_ID"], self.run_id)
                 if key.startswith("glimmer-"):
+                    self.assertEqual(scope["TARGET"], shape)
                     self.assertEqual(scope["LOAD_MODE"], "direct" if key == "glimmer-cpu" else "staged")
                     self.assertEqual(args["model_sources"], [scope["SOURCE"]])
                 elif key.startswith("e5-"):

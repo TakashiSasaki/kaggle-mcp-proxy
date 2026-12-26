@@ -70,3 +70,24 @@ python3 examples/record_runs.py --history "$RUN_DIR/history.jsonl" \
 新規履歴ファイルの権限は0600。履歴には非公開の識別子、実験結果、モデルの
 応答が含まれるため、非公開ディレクトリに保存する。`detail.untrusted_report`
 はワーカーが書いた JSON であり、内容の正しさや安全性は別途判断する。
+
+## 対話実行との比較
+
+同じ日に [Muse Glimmer の T4 対話実験](glimmer-t4.md) も行った。
+GPU バッチ2件が待機している間でも、初回の対話は受付から約17秒後に
+T4 2台とモデルを確認できた。2回目は接続準備の上限240秒を超えた。
+使用時間の表示はその間にも変化し、キャンセル後に元の値に戻った。
+
+TPU では、以前に完了した E5 用の非公開スクリプトと同じ入力を使い、
+`create_notebook_session` に `machineShapeNullable=TpuV5E8`、
+`enableInternetNullable=false` を指定した。12月26日 04:43:59 UTC に受け付け、
+600秒の照会期間内には接続準備が終わらず、04:53:59 にキャンセルを受け付けた。
+この試行でモデルは実行していない。直後の TPU 使用・予約は各0秒。
+作成操作は `done=true`、`operation_error.code=1`、ローカル記録は
+`cancellation_requested` だった。終了済みの T4 でもこれらの値が返った。
+バッチのキュー待ちは対話セッションのキャンセルとは独立して継続した。
+
+[対話クライアント](../examples/run_interactive.py)は `request.json` に
+実行予定のコード、`events.jsonl` にセッション受付、接続準備、コード実行、
+結果の照合、終了処理を UTC で記録する。作成要求の待機秒数は
+`--startup-seconds` で調整できる。待機時間から実機の機種は判断できない。

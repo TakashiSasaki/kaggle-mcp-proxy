@@ -48,8 +48,20 @@
 | 進捗確認・回収 | `local_batch_lookup`、`local_kernel_status`、`local_kernel_logs`、`local_kernel_result` | 実行 ID を引き継ぎ、同じ版のログと出力を照合する。照会失敗時は読み取りだけを再試行する。 |
 | モデル選定 | `local_model_catalog`。旧版の確認には `list_model_variation_versions` | 公開元、版、必要なファイル、利用条件、サイズを確認する。 |
 | 実験の投入 | 進捗確認・回収の4個と `get_accelerator_quota`、`local_batch_submit` | 計算枠、非公開設定、実行時間、コードを確認し、投入前に一意の ID と依頼を保存する。 |
+| 対話で実機を確認して実行 | `get_accelerator_quota`、`create_notebook_session`、`local_sessions_list`、`local_session_recover`、`cancel_notebook_session` | 信頼できる Jupyter クライアントから実行し、カーネル削除とセッションのキャンセルまで担当する。[対話の実測と手順](glimmer-t4.md) |
 
 これはクライアントで扱うツールを選ぶための例。サーバー側の権限制御を必要とする場合、ホストに直接接続できる端末やシェルを含めて経路ごとに制限を確認する。
+
+### ツール説明を使うときの注意
+
+ローカルツールの引数は直接渡し、公式ツールは `request` に入れる。
+0.3.8 以降は両方の実行経路を `local_batch_submit` と `create_notebook_session` の
+`description` に明示した。12月26日、同じ87ツールを検出した Codex 接続でも
+17件の説明に差があり、旧スキーマでは `include_result` が省略された。
+`result_requested` と `next_read` を確認する。最新の説明はこのホストの
+`tools/list` からも読める。0.3.9 では対話の作成処理でも `next` を返し、
+待機中は秘密情報を含まない `next_read` を返す。取得結果に
+`operation_error` がある場合やキャンセルを依頼済みの場合は接続しない。
 
 ## 計算資源の選び方
 
@@ -81,9 +93,20 @@
 
 ゲストの CPUID は family 6、model 79（0x4F）で、[Intel の対応表](https://github.com/intel/perfmon/blob/main/mapfile.csv)では Broadwell 系に当たる。物理ホストの型番や持続クロックは不明。メモリは OS の総量と cgroup 上限を分けて記録する。後続の実験では[依頼作成の手順](experiments.md#prepare-a-private-request-offline)を使うと、各モデルの実行内で測った値を `result.json` の `cpu_profile` に残せる。
 
+### T4 の混合精度
+
+[Turing の Tensor Core](https://docs.nvidia.com/cuda/archive/13.0.0/turing-tuning-guide/index.html)
+は FP16 入力の行列積に FP32 または FP16 の累積を使える。一般的な選択は
+FP16 と FP32 の組み合わせ。[PyTorch AMP](https://docs.pytorch.org/docs/2.11/amp.html) では
+`torch.autocast("cuda", dtype=torch.float16)` で対象演算を選択できる。
+[T4 の対応表](https://docs.nvidia.com/deeplearning/tensorrt/pdf/TensorRT-Support-Matrix-Guide.pdf#page=6)
+も参照する。BF16、TF32、FP8 のネイティブ演算を前提にしない。
+INT8、INT4 の整数行列積と INT32 の累積も利用できるが、GGUF の Q4_K_M は
+重みの保存形式である。実際のカーネルや累積精度は実装次第で変わる。
+
 ### T4 と TPU v5e-8 の待ち時間
 
-同じ E5 の実験で T4 は12月20日23:48:17 UTC に受付、約3秒後にスクリプトが開始した。7秒後の23:48:24 UTC に受け付けた TPU は6時間19分後も `QUEUED` だった。T4 全4件の受付記録とスクリプト開始の時刻差は約2.7～3.4秒。ホストと実行環境の時計差や環境準備を含み得る。TPU への実行時間の要求値300秒はキュー待ちを制限しなかった。
+同じ E5 の実験で T4 は12月20日23:48:17 UTC に受付、約3秒後にスクリプトが開始した。7秒後の23:48:24 UTC に受け付けた TPU は6時間19分後も `QUEUED` だった。12月26日に再照合したところ、[約30時間37分後に開始し、51秒で処理を終えていた](accelerator-runs-ja.md)。T4 全4件の受付記録とスクリプト開始の時刻差は約2.7～3.4秒。ホストと実行環境の時計差や環境準備を含み得る。TPU への実行時間の要求値300秒はキュー待ちを制限しなかった。
 
 この観測では早く始めたい小規模な実験は T4 が有利だった。[2025年9月の Kaggle スタッフの説明](https://www.kaggle.com/discussions/product-announcements/607202#3288685)でも当時は TPU の方に待ちが生じやすかった。[2026年12月9日の案内](https://www.kaggle.com/discussions/product-feedback/766456)ではサービス全体の需要増と容量不足が報告されている。現在の機種別の割り当て確率は不明。依頼を増やす前に既存の版の状態を再照会する。
 
