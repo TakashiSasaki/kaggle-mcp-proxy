@@ -111,6 +111,7 @@ func TestBatchIntentConflictAndRestart(t *testing.T) {
 	// Discard the original response. Reopen without any in-memory cache.
 	s = freshProxy(s)
 	_, lookup := callMCP(t, s, mcpBody("local_batch_lookup", map[string]any{"run_id": a.RunID, "refresh": false}))
+	requireGuideInReply(t, lookup)
 	if readReceipt(t, lookup) != rec || strings.Contains(lookup.Result.Content[0].Text, "observation") {
 		t.Fatal("lost receipt")
 	}

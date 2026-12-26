@@ -60,6 +60,7 @@ func TestSessionRecoveryAfterRestart(t *testing.T) {
 	s2.tokenPath = token
 	s2.operationURL = upstream.URL + "/op"
 	_, listed := callMCP(t, s2, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"local_sessions_list","arguments":{}}}`)
+	requireGuideInReply(t, listed)
 	if listed.Result == nil || !strings.Contains(listed.Result.Content[0].Text, l.Sessions[0].ID) {
 		t.Fatal("restart lost record")
 	}

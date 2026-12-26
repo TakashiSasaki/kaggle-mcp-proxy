@@ -44,7 +44,7 @@ var (
 	}
 	batchLookupTool = map[string]any{
 		"name":        "local_batch_lookup",
-		"description": "Recover by run_id after local_batch_submit or a disconnect. Check receipt.problem, observation.metadata_verified and scheduler_status. For QUEUED follow next_read on the same version with backoff. After COMPLETE set include_result=true or use local_kernel_result if result_requested is false. Inspect result.reported_status, actual device and answers. result.reported_timing separates seconds_to_script_start from script_seconds when timestamps exist. Neither measures exact allocation time. Never submits or cancels.",
+		"description": "Recover by run_id after local_batch_submit or a disconnect. Check receipt.problem, observation.metadata_verified and scheduler_status. For QUEUED follow next_read on the same version with backoff. After COMPLETE set include_result=true or use local_kernel_result if result_requested is false. Inspect result.reported_status, actual device and answers. result.reported_timing separates seconds_to_script_start from script_seconds when timestamps exist. Neither measures exact allocation time. Never submits or cancels. See experiment_guide for checks and timings.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id"},
 			"properties": map[string]any{"run_id": runIDSchema,
@@ -400,7 +400,8 @@ func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m 
 		return
 	}
 	result := map[string]any{"receipt": rec, "application_verified": false,
-		"note": "The receipt describes submission only. No job was started, retried or cancelled by this lookup."}
+		"experiment_guide": experimentGuideLink(),
+		"note":             "The receipt describes submission only. No job was started, retried or cancelled by this lookup."}
 	if a.Refresh {
 		obs := s.observeBatch(ctx, rec)
 		result["observation"] = obs

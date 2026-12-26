@@ -120,6 +120,10 @@ func TestCatalogVariationAndFilePages(t *testing.T) {
 		t.Fatal(page)
 	}
 	files := catalogResult(t, s, catalogName, map[string]any{"model_source": row["model_source"], "page_token": "next"}, "")
+	requireExperimentGuide(t, files["experiment_guide"])
+	if _, ok := page["experiment_guide"]; ok {
+		t.Fatal("keep ordinary search and variation pages compact")
+	}
 	f := files["files"].([]any)
 	if files["has_more"] != false || files["access_status"] != "files_listed" || f[0].(map[string]any)["size"] != "0" || f[1].(map[string]any)["size"] != "9007199254740993" {
 		t.Fatal(files)

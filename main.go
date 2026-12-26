@@ -68,7 +68,7 @@ var additions = []map[string]any{
 	},
 	{
 		"name":        "local_sessions_list",
-		"description": "Find local interactive receipts after create_notebook_session or a disconnect. Match the operation and notebook before passing record_id to local_session_recover. State is historical. Do not resubmit an outcome_unknown. For a batch run_id use local_batch_lookup.",
+		"description": "Find local interactive receipts after create_notebook_session or a disconnect. Match the operation and notebook before passing record_id to local_session_recover. State is historical. Do not resubmit an outcome_unknown. For a batch run_id use local_batch_lookup. See experiment_guide for Jupyter cleanup and file staging.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false},
 	},

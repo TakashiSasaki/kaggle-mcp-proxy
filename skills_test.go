@@ -13,6 +13,35 @@ import (
 	"testing"
 )
 
+// A tools-only host can retain a catalog from before Skills over MCP was
+// installed. Check the link as a client without the new tool would read it.
+func requireExperimentGuide(t *testing.T, pointer any) {
+	t.Helper()
+	want := map[string]any{
+		"tool":           "local_experiment_guide",
+		"topics":         []any{"workflow", "measurements"},
+		"skill_uri":      "skill://kaggle-experiments/SKILL.md",
+		"repository_url": "https://github.com/TakashiSasaki/kaggle-mcp-proxy/blob/main/skills/kaggle-experiments/SKILL.md",
+	}
+	if !reflect.DeepEqual(pointer, want) {
+		t.Fatalf("missing or unsafe experiment guide link: %v", pointer)
+	}
+}
+
+func requireGuideInReply(t *testing.T, env mcpCallEnvelope) {
+	t.Helper()
+	if env.Result == nil || env.Result.IsError || len(env.Result.Content) != 1 {
+		t.Fatal("expected a successful reply with one text block")
+	}
+	for _, raw := range []json.RawMessage{env.Result.StructuredContent, json.RawMessage(env.Result.Content[0].Text)} {
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		requireExperimentGuide(t, fields["experiment_guide"])
+	}
+}
+
 func skillCall(t *testing.T, s *proxyServer, method string, params map[string]any) map[string]any {
 	t.Helper()
 	req, _ := json.Marshal(map[string]any{"id": json.Number("9007199254740993"), "jsonrpc": "2.0", "method": method, "params": params})

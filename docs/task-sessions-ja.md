@@ -11,6 +11,12 @@ Muse Glimmer 30B は T4 2台の**同じ対話セッションで1回ロードし�
 MCP からは `local_experiment_guide` の `topic=workflow` または
 `topic=measurements`、Skills over MCP からは
 `skill://kaggle-experiments/SKILL.md` を参照できる。
+古いツール一覧を保持している接続では、モデルの固定版を確認した
+`local_model_catalog`、自分のバッチの `local_batch_lookup`、
+または `local_sessions_list` の応答内にある `experiment_guide` を探す。
+0.3.13以降では、この項目の `repository_url` から
+[リポジトリの手順](../skills/kaggle-experiments/SKILL.md)にも移動できる。
+リンク先は main の最新版で、実際に使えるツールと引数は接続ごとに確認する。
 
 ## 実行経路
 

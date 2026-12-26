@@ -136,6 +136,9 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	requireGuidance(t, cpuGuidance, `CPU ("None")`, "Observed", "4 logical CPUs", "30 GiB", "12 hours", "Weekly CPU limit unknown")
 	requireGuidance(t, acceleratorGuidance, "allowed and compatible", "prefer T4", "local trials", "queue for hours")
 	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "same version", "allocation")
+	for _, name := range []string{"local_batch_lookup", "local_sessions_list", "local_model_catalog"} {
+		requireGuidance(t, tools[name], "experiment_guide")
+	}
 	requireGuidance(t, tools["local_kernel_status"], "QUEUED", "timeout_seconds", "same version", "COMPLETE", "report.success")
 	requireGuidance(t, tools["local_kernel_metadata"], "request", "actual device")
 	requireGuidance(t, tools["local_kernel_result"], "report.success", "CPU/GPU/TPU", "untrusted", "answer_correct", "answers_correct", "seconds_to_script_start")

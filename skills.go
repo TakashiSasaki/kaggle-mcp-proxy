@@ -171,6 +171,18 @@ func addSkillResources(data []byte, ct string) ([]byte, bool) {
 	return out, err == nil
 }
 
+// A cached client may still lack local_experiment_guide and Skills support.
+// Only advertise fixed public references. Never build links from a model,
+// a notebook, the caller's input or a worker report.
+func experimentGuideLink() map[string]any {
+	return map[string]any{
+		"tool":           experimentGuideTool["name"],
+		"topics":         []string{"workflow", "measurements"},
+		"skill_uri":      skillURI,
+		"repository_url": "https://github.com/TakashiSasaki/kaggle-mcp-proxy/blob/main/skills/kaggle-experiments/SKILL.md",
+	}
+}
+
 // Tools-only hosts can read the same material without an extension client.
 var experimentGuideTool = map[string]any{
 	"name":        "local_experiment_guide",

@@ -42,6 +42,22 @@ metadata and HTTP headers, as in [the read-only check](../scripts/check_experime
    2026-07-28 protocols. This checks the loopback service. Inspect each
    connector separately for stale tools, schemas and descriptions.
 
+### If the guide tool is missing
+
+From 0.3.13, three older read tools return an `experiment_guide` field in
+their JSON. Use a successful `local_model_catalog` check with a pinned
+`model_source`, a `local_batch_lookup` for your own run, or
+`local_sessions_list` when checking interactive work. The field links to
+the skill URI, tool, topics and a public repository copy. For a saved
+batch, `refresh=false` reads the receipt without contacting Kaggle.
+Ordinary search pages and the batch status polling tool stay compact.
+
+If the client cannot read skills or find the named tool, open the
+`repository_url` on GitHub. The link follows `main` and can differ from
+the deployed build. Only the embedded copies are covered by the server's
+skill manifest. Check the actual schema on each connection before calling
+a tool. Do not submit a job to discover the guide.
+
 ## Stage private inputs before requesting compute
 
 For 1–32 small non-secret files, call `local_dataset_create` with **flat**

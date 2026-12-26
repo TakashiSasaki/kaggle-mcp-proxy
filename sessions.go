@@ -252,7 +252,10 @@ func (s *proxyServer) listSessions(w http.ResponseWriter, m message) {
 		replyJSON(w, m.ID, map[string]any{"error": "session ledger unavailable", "uncertainty": "No session status was checked."}, true)
 		return
 	}
-	replyJSON(w, m.ID, map[string]any{"sessions": result, "note": "Persisted local observations only; query Kaggle to determine current state. outcome_unknown must not be blindly retried."}, false)
+	replyJSON(w, m.ID, map[string]any{
+		"sessions": result, "experiment_guide": experimentGuideLink(),
+		"note": "Persisted local observations only; query Kaggle to determine current state. outcome_unknown must not be blindly retried.",
+	}, false)
 }
 func (s *proxyServer) recoverSession(ctx context.Context, w http.ResponseWriter, m message) {
 	var a struct {
