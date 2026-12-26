@@ -355,11 +355,15 @@ done
 }
 
 func TestPersistedLogContent(t *testing.T) {
+	const notice = "Warning: Looks like you're using an outdated `kaggle` version (installed: 2.2.5), please consider upgrading to the latest version (2.2.6)\n"
 	for _, tc := range []struct {
 		name, text string
 		empty      bool
 	}{
 		{"cli_printed_empty_log", "\n", true},
+		{"update_notice_only", notice + "\n", true},
+		{"notice_and_worker", notice + "load 1.87\n", false},
+		{"worker_warning", "Warning: something else\n", false},
 		{"blank_lines", " \r\n\t\n", true},
 		{"nonblank", " 0\n", false},
 	} {

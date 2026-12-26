@@ -82,6 +82,8 @@ python3 -B -m unittest discover -s examples
 
 For a build, set `-ldflags "-X main.version=..."`. Configure `KAGGLE_PROXY_ADDR` only for `127.0.0.1`. The process needs the Kaggle CLI at `~/.local/bin/kaggle`.
 
+For a user systemd service, install [drain.conf](deploy/systemd/kaggle-mcp-proxy.service.d/drain.conf) under `~/.config/systemd/user/kaggle-mcp-proxy.service.d/` and run `systemctl --user daemon-reload`. The initial stop signal goes to the proxy so CLI children can finish during its 60-second HTTP shutdown window. Longer calls may still be interrupted. A snapshot containing only the CLI version notice counts as empty and incomplete. The raw log and byte counts remain intact.
+
 ## Persistent interactive session records
 
 `create_notebook_session` records an intent before contacting Kaggle and then persists the returned operation name and session ID under `${XDG_STATE_HOME:-~/.local/state}/kaggle-mcp-proxy/sessions.json`. The directory is created with mode 0700 and files with mode 0600; writes use a locked, synced atomic replacement. The file contains identifiers, notebook reference, timestamps and local observation state, never bearer tokens or Jupyter URLs. Keep this state directory across process restarts and back it up according to your normal policy.

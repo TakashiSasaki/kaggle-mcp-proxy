@@ -38,6 +38,10 @@ const (
 	maxResponseBodyBytes = 16 << 20
 )
 
+// Match only the complete CLI update notice. Preserve all raw bytes for callers.
+var cliUpdateNotice = regexp.MustCompile("^Warning: Looks like you're using an outdated `kaggle` version " +
+	`\(installed: [0-9]+(\.[0-9]+)+\), please consider upgrading to the latest version \([0-9]+(\.[0-9]+)+\)$`)
+
 var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*/[A-Za-z0-9_-]+(?:/[1-9][0-9]*)?$`)
 
 var additions = []map[string]any{
@@ -717,7 +721,8 @@ func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
 	truncated := bufTruncated || linesDropped
 	// Kaggle CLI 2.2.5 prints a newline even when the saved log is absent.
 	// Preserve the original log and byte counts, but report no usable text.
-	empty := strings.TrimSpace(logs) == ""
+	content := strings.TrimSpace(logs)
+	empty := content == "" || cliUpdateNotice.MatchString(content)
 	streamDisconnected := strings.Contains(stderr, "giving up") || strings.Contains(stderr, "Log stream connection failed")
 	incomplete := timedOut || truncated || empty || streamDisconnected
 
@@ -729,7 +734,7 @@ func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
 		reasons = append(reasons, fmt.Sprintf("output truncated to latest %d bytes (%d prefix bytes omitted)", len(logs), droppedBytes))
 	}
 	if empty {
-		reasons = append(reasons, "the returned log has no non-whitespace text. Check scheduler status separately")
+		reasons = append(reasons, "no notebook text was found beyond whitespace or a CLI update notice. Check scheduler status separately")
 	}
 	if streamDisconnected {
 		reasons = append(reasons, "Kaggle CLI log stream disconnected after retry failures before end-of-log")
