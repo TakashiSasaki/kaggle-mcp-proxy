@@ -85,6 +85,8 @@ For a build, set `-ldflags "-X main.version=..."`. Configure `KAGGLE_PROXY_ADDR`
 
 For a user systemd service, install [drain.conf](deploy/systemd/kaggle-mcp-proxy.service.d/drain.conf) under `~/.config/systemd/user/kaggle-mcp-proxy.service.d/` and run `systemctl --user daemon-reload`. The initial stop signal goes to the proxy so CLI children can finish during its 60-second HTTP shutdown window. Longer calls may still be interrupted. A snapshot containing only the CLI version notice counts as empty and incomplete. The raw log and byte counts remain intact.
 
+For low-volume live logs the optional [live-logs.conf](deploy/systemd/kaggle-mcp-proxy.service.d/live-logs.conf) selects the absolute Python interpreter of the Kaggle CLI environment. Adjust the path if needed. Only `kernels logs -f` uses the embedded [entry point](scripts/follow_logs.py). It changes Requests line buffering for SSE to one byte and decodes UTF-8 in the isolated subprocess. This can cost more CPU on verbose streams. Unset `KAGGLE_PROXY_FOLLOW_PYTHON` to restore standard CLI buffering. Persisted logs always use the standard CLI.
+
 ## Persistent interactive session records
 
 `create_notebook_session` records an intent before contacting Kaggle and then persists the returned operation name and session ID under `${XDG_STATE_HOME:-~/.local/state}/kaggle-mcp-proxy/sessions.json`. The directory is created with mode 0700 and files with mode 0600; writes use a locked, synced atomic replacement. The file contains identifiers, notebook reference, timestamps and local observation state, never bearer tokens or Jupyter URLs. Keep this state directory across process restarts and back it up according to your normal policy.

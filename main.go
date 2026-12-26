@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,9 @@ import (
 	"syscall"
 	"time"
 )
+
+//go:embed scripts/follow_logs.py
+var followLogsScript string
 
 var version = "dev"
 
@@ -500,7 +504,12 @@ func classifyCLIError(tool, kernel, source string, err error, timedOut bool, std
 }
 
 func (s *proxyServer) runCommandBounded(ctx context.Context, maxBytes int, args ...string) (stdout, stderr string, stdoutTotal, stdoutDropped int64, stdoutTruncated bool, err error) {
-	cmd := exec.CommandContext(ctx, s.resolveKaggleBin(), args...)
+	bin := s.resolveKaggleBin()
+	if python := os.Getenv("KAGGLE_PROXY_FOLLOW_PYTHON"); filepath.IsAbs(python) && len(args) == 4 && args[0] == "kernels" && args[1] == "logs" && args[2] == "-f" {
+		bin = python
+		args = append([]string{"-I", "-c", followLogsScript}, args...)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
@@ -536,7 +545,7 @@ func (s *proxyServer) runLocal(ctx context.Context, w http.ResponseWriter, m mes
 	case "local_session_register":
 		s.registerSession(w, m)
 	case "local_kernel_logs":
-		s.runLocalLogs(w, m)
+		s.runLocalLogs(ctx, w, m)
 	case "local_kernel_status":
 		s.runLocalStatus(ctx, w, m)
 	case "local_kernel_metadata":
@@ -596,7 +605,7 @@ func (s *proxyServer) runLocalMetadata(w http.ResponseWriter, m message) {
 	replyJSON(w, m.ID, result, false)
 }
 
-func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
+func (s *proxyServer) runLocalLogs(parent context.Context, w http.ResponseWriter, m message) {
 	var a struct {
 		Kernel          string `json:"kernel"`
 		Mode            string `json:"mode"`
@@ -692,7 +701,7 @@ func (s *proxyServer) runLocalLogs(w http.ResponseWriter, m message) {
 	}
 	args = append(args, a.Kernel)
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	stdout, stderr, totalBytes, droppedBytes, bufTruncated, err := s.runCommandBounded(ctx, maxBytes, args...)
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)

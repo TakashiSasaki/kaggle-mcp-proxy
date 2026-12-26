@@ -673,3 +673,22 @@ func TestUpstreamProxyBehaviorComprehensive(t *testing.T) {
 		t.Fatalf("unexpected missing token response: status=%d body=%s", wTok.Code, wTok.Body.String())
 	}
 }
+
+func TestFollowInterpreterIsIsolated(t *testing.T) {
+	s := setupFakeKaggle(t, "#!/bin/sh\necho normal\n")
+	python := filepath.Join(t.TempDir(), "python")
+	if err := os.WriteFile(python, []byte(`#!/bin/sh
+test "$1" = -I && test "$2" = -c && test "$4 $5 $6 $7" = "kernels logs -f owner/nb/1" || exit 2
+echo live
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KAGGLE_PROXY_FOLLOW_PYTHON", python)
+	for mode, want := range map[string]string{"follow": "live", "persisted": "normal"} {
+		_, env := callMCP(t, s, mcpBody("local_kernel_logs", map[string]string{"kernel": "owner/nb/1", "mode": mode}))
+		var got logSnapshotResult
+		if env.Result == nil || env.Result.IsError || json.Unmarshal(env.Result.StructuredContent, &got) != nil || strings.TrimSpace(got.Logs) != want {
+			t.Fatal(mode, got)
+		}
+	}
+}
