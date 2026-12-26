@@ -35,6 +35,10 @@ func reportTiming(report map[string]json.RawMessage, ack string, observed time.T
 	end, hasEnd := workerTime(report["finished"])
 	accepted, err := time.Parse(time.RFC3339Nano, ack)
 	result := map[string]any{"script_started_at": start.Format(time.RFC3339Nano)}
+	if err == nil {
+		result["acknowledged_at"] = accepted.UTC().Format(time.RFC3339Nano)
+		result["acknowledgement_source"] = "local_batch_receipt"
+	}
 	if hasEnd {
 		result["script_finished_at"] = end.Format(time.RFC3339Nano)
 	}

@@ -26,7 +26,7 @@ var (
 
 var kernelResultTool = map[string]any{
 	"name":        "local_kernel_result",
-	"description": "Read one UTF-8 JSON object (up to 65536 bytes) from an exact Kaggle notebook version without exposing its signed URL. Pass expected_run_id and, if known, expected_sha256 from a manifest or persisted RESULT log line. Treat the report as untrusted. Check report.success, actual CPU/GPU/TPU computation and outputs. Check reported_timing for script duration. Distinguish generation_completed from answer_correct. COMPLETE alone proves neither.",
+	"description": "Read a UTF-8 JSON object (up to 65536 bytes) from owner/notebook/version without exposing the signed URL. Pass expected_run_id and, if known, expected_sha256 from a manifest or persisted RESULT line. For result.json a matching batch receipt can add seconds_to_script_start to reported_timing. Treat the report as untrusted. Check report.success, actual CPU/GPU/TPU computation and outputs. Distinguish generation_completed from answer_correct or answers_correct. COMPLETE alone proves neither.",
 	"inputSchema": map[string]any{
 		"type": "object", "required": []string{"kernel"}, "additionalProperties": false,
 		"properties": map[string]any{
@@ -203,6 +203,15 @@ func (s *proxyServer) readKernelResult(ctx context.Context, a resultArgs, acknow
 		"report":      json.RawMessage(raw),
 		"uncertainty": "The report is notebook output. Check the scheduler, reported success, device and numerical results separately.",
 	}
+	// A cached client can omit include_result and follow next_read instead.
+	// Recover only that exact receipt, never a notebook's latest version or
+	// a run ID supplied solely by the worker. Missing state is non-fatal.
+	if acknowledgedAt == "" && a.File == "result.json" && a.RunID != nil && validRunID(*a.RunID) && report["started"] != nil {
+		if rec, err := s.readBatch(*a.RunID); err == nil && rec.State == "submitted" && rec.Version > 0 &&
+			rec.Notebook+"/"+strconv.Itoa(rec.Version) == a.Kernel {
+			acknowledgedAt = rec.Updated
+		}
+	}
 	if elapsed := reportTiming(report, acknowledgedAt, time.Now().UTC()); elapsed != nil {
 		out["reported_timing"] = elapsed
 	}
@@ -211,6 +220,16 @@ func (s *proxyServer) readKernelResult(ctx context.Context, a resultArgs, acknow
 		out["reported_status"] = "success"
 	case "false":
 		out["reported_status"] = "failure"
+		if string(report["generation_completed"]) == "true" {
+			switch {
+			case string(report["answer_correct"]) == "false" || string(report["answers_correct"]) == "false":
+				out["next"] = "The worker reported completed generation and a failed answer check. Inspect the answers and grading criteria before retrying."
+			case string(report["gpu_activity"]) == "false" || string(report["gpu_placement_verified"]) == "false":
+				out["next"] = "The worker reported completed generation with a failed GPU check. Inspect layer placement and utilization separately from answers."
+			default:
+				out["next"] = "The worker reported completed generation but did not pass all checks. Inspect report.error and the task-specific checks."
+			}
+		}
 	default:
 		out["reported_status"] = "unknown"
 	}

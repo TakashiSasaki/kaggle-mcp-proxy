@@ -121,6 +121,14 @@ cleanup. If the event stream lacks `cancel_accepted`, reconcile the
 session ID and operation with `local_sessions_list` before proceeding.
 Use the [interactive walkthrough](glimmer-t4.md) for the Glimmer T4 example.
 
+We checked `kaggle kernels --help` and the push options in the installed
+CLI 2.2.5 and a separate 2.2.6 environment. Both support
+[`kernels push`](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md#kaggle-kernels-push)
+for batches and `--no-run` for saving only. The command list in each
+version lacked a command for opening an interactive session and executing
+cells. `kaggle kernels logs -f` follows output. The interactive example
+is a separate client you can launch from the shell.
+
 If a save reports `batch_gpu_session_limit` or `batch_tpu_session_limit`,
 check `receipt.problem`, `session_limit` and any saved version. A queued
 batch can occupy a slot even when accelerator time used and reserved
@@ -405,8 +413,14 @@ result with a valid `started` timestamp can yield `seconds_to_script_start`.
 The interval from `started` to `finished` gives `script_seconds`.
 The same worker fields appear in `reported_timing` on `local_kernel_result`
 and `result.reported_timing` on a successful result read through
-`local_batch_lookup`. Only an acknowledged batch supplies the start delay
-in the proxy. No interval measures exact allocation time. Clocks can differ, worker
+`local_batch_lookup`. From 0.3.10 a standalone `local_kernel_result` can
+also recover startup delay for `result.json` when `expected_run_id`
+matches the file and a submitted receipt for that exact version.
+Check `acknowledgement_source` and `acknowledged_at` in the timing object.
+Missing local state leaves the output readable. This shortcut does not
+check notebook settings or source. Use `local_batch_lookup` for that.
+For a failed report after generation, `next` points to grading or GPU
+checks based on explicit boolean fields. No interval measures exact allocation time. Clocks can differ, worker
 timestamps can have one-second resolution, and startup includes other work.
 An inverted time order produces `clock_order_inconsistent` and no duration.
 The client performs a single check and never schedules another.

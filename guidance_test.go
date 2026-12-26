@@ -112,7 +112,7 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	requireGuidance(t, tools["local_sessions_list"], "record_id", "local_session_recover", "outcome_unknown")
 	requireGuidance(t, tools["local_session_register"], "session_id", "local_sessions_list", "operation")
 	requireGuidance(t, tools["local_session_recover"], "operation_error", "Jupyter", "cancel_notebook_session", "secret", "local_state", "next_read")
-	requireGuidance(t, tools["local_kernel_logs"], "persisted", "follow", "incomplete", "local_kernel_result")
+	requireGuidance(t, tools["local_kernel_logs"], "persisted", "follow", "incomplete", "local_kernel_result", "Jupyter", "create_notebook_session")
 	requireGuidance(t, tools["local_kernel_delete"], "irreversible", "entire notebook", "cancel_notebook_session")
 	requireGuidance(t, tools["local_model_catalog"], "local_batch_submit.model_sources")
 	requireGuidance(t, tools["local_batch_lookup"], "next_read", "result_requested", "include_result")
@@ -131,5 +131,5 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "same version", "allocation")
 	requireGuidance(t, tools["local_kernel_status"], "QUEUED", "timeout_seconds", "same version", "COMPLETE", "report.success")
 	requireGuidance(t, tools["local_kernel_metadata"], "request", "actual device")
-	requireGuidance(t, tools["local_kernel_result"], "report.success", "CPU/GPU/TPU", "untrusted")
+	requireGuidance(t, tools["local_kernel_result"], "report.success", "CPU/GPU/TPU", "untrusted", "answer_correct", "answers_correct", "seconds_to_script_start")
 }

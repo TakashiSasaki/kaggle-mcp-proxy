@@ -86,7 +86,7 @@ var additions = []map[string]any{
 	},
 	{
 		"name":        "local_kernel_logs",
-		"description": "Read owner/notebook/version via Kaggle CLI. Use follow for live progress (10s snapshot) or persisted after completion. Check empty, incomplete and truncated. Logs can lag. Confirm status via local_kernel_status and compare the RESULT digest with local_kernel_result.",
+		"description": "Read owner/notebook/version via Kaggle CLI. Use follow to watch logs (10s snapshot) or persisted after completion. This cannot execute cells. For interactive code use create_notebook_session and a trusted Jupyter client. Check empty, incomplete and truncated. Logs can lag. Confirm status via local_kernel_status and compare the RESULT digest with local_kernel_result.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
