@@ -100,7 +100,7 @@ SDK 2.3.0 use `client.instructions`, `client.server_info` and
   logical CPUs and a 30 GiB memory cap. Measure the actual worker.
 - Use `NvidiaTeslaT4` for CUDA. For TPU-compatible code such as JAX/XLA,
   `TpuV5E8` can involve a long wait. In the [observed runs](agent-readiness-ja.md)
-  T4 started sooner and one TPU request took over 12 hours to reach script
+  T4 started sooner and one TPU request took over 30 hours to reach script
   startup. Either can queue for hours. These observations do not predict
   a given job's wait.
 - Check account quota and any outstanding work first. A free concurrency

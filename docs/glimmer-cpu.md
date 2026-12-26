@@ -55,3 +55,28 @@ setup. The first answer was wrong and the second broke the number-only
 instruction. The original probes checked generation. The reusable
 Glimmer template also grades final answers and stop reasons. These two
 questions do not establish comparative model quality.
+
+## Temporary copy comparison
+
+A second successful run staged the same model in a worker temporary
+directory in 8 MiB blocks with eight readers, then used memory mapping.
+The script ran from 04:05:28 to 04:11:08 UTC on 2026-12-26 (340 s).
+Acknowledgement was at 03:56:25 UTC. The measured CPU was an x86-64
+Intel Xeon at 2.20 GHz with four logical CPUs, two visible cores, a
+four-CPU cgroup quota and a 30 GiB cgroup memory limit. Python was 3.13.18.
+
+| Measurement | Temporary copy |
+| --- | ---: |
+| Copy time, included in readiness | 83.39 s |
+| Time until ready | 192.50 s |
+| Server RSS when ready | 21,821,034,496 bytes |
+| Decode tokens/s for the two prompts | 1.018 and 1.021 |
+| Final answers | 東京 and 42 |
+
+Readiness took 20.71 seconds longer than the direct run. Prefer direct
+loading as a starting point. There was only one successful run per method,
+on separate workers. The direct run did not capture the CPU model. There
+is no evidence here of a general speedup from parallel copying.
+The staging probe used the temporary copy unconditionally. The template
+now selects the path by workload name. Both use a single CPU llama-server
+process and the same inference settings.
