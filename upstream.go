@@ -153,6 +153,7 @@ func identifyProxy(data []byte, ct string) ([]byte, bool) {
 	} else {
 		result["serverInfo"] = proxyIdentity()
 	}
+	advertiseSkill(result)
 	original, _ := result["instructions"].(string)
 	result["instructions"] = strings.TrimSpace(bridgeInstructions + "\n" + original)
 	out, err := json.Marshal(obj)

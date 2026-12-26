@@ -3,6 +3,39 @@
 See the [agent evaluation in Japanese](agent-readiness-ja.md) for the
 operational boundaries, handoff tests and Kaggle Models timing results.
 
+## Read the guide over MCP
+
+From 0.3.12 the bridge embeds a [workflow](../skills/kaggle-experiments/SKILL.md)
+and [observations](../skills/kaggle-experiments/references/measurements.md).
+Use `local_experiment_guide` with `topic` set to `workflow` (default) or
+`measurements` on tool-only clients. Check the returned topic and digest.
+These reads use no Kaggle account or accelerator. Both files are public.
+The build embeds the exact files. Redeploy the binary when updating them.
+
+Clients that support the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+can use the following sequence. Modern clients send the required request
+metadata and HTTP headers, as in [the read-only check](../scripts/check_experiment_skill.py).
+
+1. Inspect `server/discover` for `capabilities.resources` and
+   `capabilities.extensions["io.modelcontextprotocol/skills"]`.
+   Legacy `initialize` also includes the skill URI.
+2. Use `skills/list` with empty parameters or `skills/get` with
+   `{"uri":"skill://kaggle-experiments/SKILL.md"}`. The entry has the complete
+   frontmatter and a manifest of both files. The bridge serves one skill and
+   does not advertise directory reading.
+3. Use `resources/read` on the same server with the entry URI. Verify byte
+   size and the `sha256:` digest over the UTF-8 text. Follow the host's
+   skill activation and approval flow. To inspect run timings, read
+   `skill://kaggle-experiments/references/measurements.md` when needed and
+   verify it against the same manifest. On mismatch refresh the manifest
+   and withhold the changed file until verification succeeds.
+4. `resources/list` also includes the two files on the first page alongside
+   native resources. Other resource URIs and pagination remain upstream.
+   Run `python3 scripts/check_experiment_skill.py` on the proxy host to
+   compare both paths with the checkout over the 2025-06-18 and
+   2026-07-28 protocols. This checks the loopback service. Inspect each
+   connector separately for stale tools, schemas and descriptions.
+
 ## Stage private inputs before requesting compute
 
 For 1–32 small non-secret files, call `local_dataset_create` with **flat**

@@ -8,6 +8,17 @@ CLI diagnostics and interactive session recovery. Start with the
 [agent guide and experiment examples](docs/experiments.md) or the
 [evaluation in Japanese](docs/agent-readiness-ja.md).
 
+## Guide for agents
+
+For workflow selection, private inputs, queue recovery and cleanup, read
+[the Kaggle experiments skill](skills/kaggle-experiments/SKILL.md) or call
+`local_experiment_guide` with `{"topic":"workflow"}`. Use
+`{"topic":"measurements"}` for dated observations, including T4 and TPU
+startup and multi-task inference. The tool is read-only and needs no compute
+allocation. Clients supporting [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview)
+can discover `skill://kaggle-experiments/SKILL.md` directly.
+[See protocol calls and verification](docs/experiments.md#read-the-guide-over-mcp).
+
 ## Architecture
 
 ```text

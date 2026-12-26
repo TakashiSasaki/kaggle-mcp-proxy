@@ -8,7 +8,7 @@ const cpuGuidance = `CPU ("None") uses no GPU/TPU quota. Observed 4 logical CPUs
 
 const acceleratorGuidance = `If both are allowed and compatible, prefer T4 for startup based on local trials. Both can queue for hours. One TPU script started 30+ hours after acknowledgement.`
 
-const bridgeInstructions = `Kaggle MCP bridge. Respect required hardware. ` + cpuGuidance +
+const bridgeInstructions = `Kaggle MCP bridge. Read ` + skillURI + ` via skills/get and resources/read, or use local_experiment_guide. Respect required hardware. ` + cpuGuidance +
 	` Check get_accelerator_quota before NvidiaTeslaT4 (CUDA) or TpuV5E8 (XLA). ` + acceleratorGuidance +
 	` Prefer local_model_catalog for compact Kaggle Models search, pinned references and access checks. On model_consent_required ask the user to review the terms.` +
 	` Use flat arguments for local_* tools and nested request for official tools. Stage small private inputs with local_dataset_create. Recover via local_dataset_lookup, check READY and verify hashes in the worker. Choose local_batch_submit for unattended private Python or create_notebook_session for interactive Jupyter with a trusted client. Avoid duplicates. For interactive work save the session ID, recover via local_sessions_list and local_session_recover, and always clean up via cancel_notebook_session. Keep signed links and Jupyter data secret. For batches use local_batch_lookup with run_id. Poll local_kernel_status on the same owner/notebook/version. After COMPLETE inspect result.reported_status via local_batch_lookup with include_result=true or follow next_read if omitted. Verify device and outputs via local_kernel_logs and local_kernel_result.`

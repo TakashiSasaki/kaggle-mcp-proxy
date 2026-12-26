@@ -53,7 +53,7 @@ func TestInitializeAndSavePreserveMetadata(t *testing.T) {
 	if !ok {
 		t.Fatal("no proxy identity")
 	}
-	for _, token := range []string{"9007199254740993", "kaggle-mcp-proxy", "Keep upstream instructions.", "local_batch_lookup", "2025-06-18", `"capabilities":{"tools":{}}`} {
+	for _, token := range []string{"9007199254740993", "kaggle-mcp-proxy", "Keep upstream instructions.", "local_batch_lookup", "2025-06-18", `"tools":{}`, `"resources":{}`, `"io.modelcontextprotocol/skills":{}`} {
 		if !strings.Contains(string(raw), token) {
 			t.Error("lost", token)
 		}

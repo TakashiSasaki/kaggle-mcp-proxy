@@ -49,6 +49,7 @@ var cliUpdateNotice = regexp.MustCompile("^Warning: Looks like you're using an o
 var kernelRef = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*/[A-Za-z0-9_-]+(?:/[1-9][0-9]*)?$`)
 
 var additions = []map[string]any{
+	experimentGuideTool,
 	modelCatalogTool,
 	kernelResultTool,
 	batchSubmitTool,
@@ -554,6 +555,8 @@ func (s *proxyServer) runCommandBounded(ctx context.Context, maxBytes int, args 
 
 func (s *proxyServer) runLocal(ctx context.Context, w http.ResponseWriter, m message) {
 	switch m.Params.Name {
+	case "local_experiment_guide":
+		experimentGuide(w, m)
 	case "local_model_catalog":
 		s.modelCatalog(ctx, w, m)
 	case "local_kernel_result":
@@ -986,6 +989,9 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
+	if serveSkill(w, m, b) {
+		return
+	}
 	if m.Method == "tools/call" && strings.HasPrefix(m.Params.Name, "local_") {
 		s.runLocal(r.Context(), w, m)
 		return
@@ -1128,6 +1134,20 @@ func (s *proxyServer) handler(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(changed)
 			return
+		}
+	}
+	if m.Method == "resources/list" {
+		var request struct {
+			Params struct {
+				Cursor string `json:"cursor"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(b, &request) == nil && request.Params.Cursor == "" {
+			if changed, ok := addSkillResources(data, resp.Header.Get("Content-Type")); ok {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(changed)
+				return
+			}
 		}
 	}
 	if m.Method == "tools/list" {
