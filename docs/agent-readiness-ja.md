@@ -1,6 +1,26 @@
 # Kaggle MCP ブリッジを他のエージェントから使うときの評価
 
-2026-12-26 の更新では[事前入力・対話での複数推論・Git 提出](task-sessions-ja.md)と [Skills over MCP 経由の手順配信](experiments.md#read-the-guide-over-mcp)を追加した。保留中だった TPU の E5 推論は完了し、T4 と同じ3問に正解した。[再検証の条件と監視手順](accelerator-runs-ja.md)を参照。以下は当初の記録。
+2026-12-26 の更新では[事前入力・対話での複数推論・Git 提出](task-sessions-ja.md)と [Skills over MCP 経由の手順配信](experiments.md#read-the-guide-over-mcp)を追加した。12月20日受付の TPU の E5 推論は完了し、T4 と同じ3問に正解した。[再検証の条件と監視手順](accelerator-runs-ja.md)を参照。
+
+### 古いツール一覧から参照する場合
+
+12月26日 05:56 UTC、ホストの 0.3.12 は90ツール。新しい Codex app-server で
+`app/read` と `mcpServerStatus/list` を確認すると、各87ツールだった。
+`local_dataset_create`、`local_dataset_lookup`、`local_experiment_guide` がなく、
+22件の説明も異なった。`app/list` に `forceRefetch` を指定した後も、
+06:00 の新規プロセスで同じ差を確認した。
+
+06:02、0.3.13 で古い一覧にある3件を同じクラウド接続から呼んだ。
+モデルの固定版を指定した `local_model_catalog`、`local_sessions_list`、
+`refresh=false` の `local_batch_lookup` のすべてで、応答内の
+`experiment_guide` にスキル URI、トピック、公開リポジトリへのリンクが入った。
+テキストと構造化データの両方で一致を確認した。この方法で手順を参照できる。
+実行前には接続に公開されている引数、実行後には返された内容を確認する。
+[ホスト採点](task-sessions-ja.md#host-grading)では、バッチが成功しても
+回答は未採点のことがある。
+
+## 12月21日当時の記録
+
 2026-12-21 UTC、Go 版 `0.3.1` までの実験記録。
 
 **同じ Kaggle アカウントを使う信頼済みのエージェントに、小規模な非公開バッチ実験を任せられる。** 投入前に依頼を保存し、結果の判定条件を決め、応答が不明なときに再投入を止められることが前提になる。別々の利用者への権限分離、消費時間の強制制限、開始時刻保証が必要な用途は現状の評価範囲を超える。

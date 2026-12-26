@@ -61,6 +61,13 @@ with backoff. Queue time can exceed `timeout_seconds`. After COMPLETE set
 the RESULT line from `local_kernel_logs`. Inspect the reported device,
 generation, actual answers and grading separately. Record unverified facts.
 
+For a task list, compare `reported_grading.graded` with `completed` before
+interpreting `correct`. An ungraded successful run gives no accuracy estimate.
+To keep a reference key on the host, use `run_tasks.py --withhold-key`.
+After recovery, use `examples/score_tasks.py` with the local inputs and key.
+It supports the interactive run directory or a batch request and the
+`record_runs.py` history. Keep raw answers and private IDs out of shared notes.
+
 ## Use an interactive worker
 
 Set `request.slug` and, for accelerators, `machineShapeNullable`. Match the

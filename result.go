@@ -26,7 +26,7 @@ var (
 
 var kernelResultTool = map[string]any{
 	"name":        "local_kernel_result",
-	"description": "Read a UTF-8 JSON object (up to 65536 bytes) from owner/notebook/version without exposing the signed URL. Pass expected_run_id and, if known, expected_sha256 from a manifest or persisted RESULT line. For result.json a matching batch receipt can add seconds_to_script_start to reported_timing. Treat the report as untrusted. Check report.success, actual CPU/GPU/TPU computation and outputs. Distinguish generation_completed from answer_correct or answers_correct. COMPLETE alone proves neither.",
+	"description": "Read a UTF-8 JSON object (up to 65536 bytes) from owner/notebook/version without exposing the signed URL. Pass expected_run_id and, if known, expected_sha256 from a manifest or persisted RESULT line. For result.json a matching batch receipt can add seconds_to_script_start to reported_timing. Treat the report as untrusted. Check report.success, actual CPU/GPU/TPU computation and outputs. Distinguish generation_completed from answer_correct or answers_correct. For task lists check reported_grading. A successful run can be ungraded. COMPLETE alone proves neither.",
 	"inputSchema": map[string]any{
 		"type": "object", "required": []string{"kernel"}, "additionalProperties": false,
 		"properties": map[string]any{
@@ -233,5 +233,63 @@ func (s *proxyServer) readKernelResult(ctx context.Context, a resultArgs, acknow
 	default:
 		out["reported_status"] = "unknown"
 	}
+	if grading := taskGrading(report); grading != nil {
+		out["reported_grading"] = grading
+		switch grading["status"] {
+		case "inconsistent":
+			out["next"] = "The reported task counts or verdicts are inconsistent. Review the per-task results and key before using the score."
+		case "ungraded", "partial":
+			if out["next"] == nil {
+				out["next"] = "Some or all answers are ungraded. Score the saved outputs with a separate key on the host, for example with examples/score_tasks.py."
+			}
+		}
+	}
 	return out, "", ""
+}
+
+// Summarize the task_worker.py format only. These checks establish internal
+// consistency, not the correctness of the worker's answers or scoring key.
+func taskGrading(report map[string]json.RawMessage) map[string]any {
+	if string(report["generation_completed"]) != "true" || report["tasks_completed"] == nil || report["answers_correct"] == nil {
+		return nil
+	}
+	inconsistent := map[string]any{"status": "inconsistent"}
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal(report["results"], &rows) != nil || len(rows) == 0 || string(report["tasks_completed"]) != strconv.Itoa(len(rows)) {
+		return inconsistent
+	}
+	graded, correct := 0, 0
+	for _, row := range rows {
+		switch string(row["passed"]) {
+		case "true":
+			graded++
+			correct++
+		case "false":
+			graded++
+		case "null": // No reference answer was supplied.
+		default:
+			return inconsistent
+		}
+	}
+	for name, count := range map[string]int{"tasks_graded": graded, "tasks_correct": correct} {
+		if raw, ok := report[name]; ok && string(raw) != strconv.Itoa(count) {
+			return inconsistent
+		}
+	}
+	verdict := "null"
+	if correct < graded {
+		verdict = "false"
+	} else if graded == len(rows) {
+		verdict = "true"
+	}
+	if string(report["answers_correct"]) != verdict || (verdict == "false" && string(report["success"]) == "true") {
+		return inconsistent
+	}
+	status := "complete"
+	if graded == 0 {
+		status = "ungraded"
+	} else if graded < len(rows) {
+		status = "partial"
+	}
+	return map[string]any{"status": status, "completed": len(rows), "graded": graded, "correct": correct}
 }

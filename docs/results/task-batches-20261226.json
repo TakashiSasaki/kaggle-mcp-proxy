@@ -1,0 +1,126 @@
+{
+  "observation_date_utc": "2026-12-26",
+  "scope": "Synthetic tasks from the initial set in task-sessions-20261226.json. Private batches with no live file or Git. Host grades use exact final answers after normalization and normal stop. An ungraded worker has no accuracy estimate.",
+  "trials": [
+    {
+      "engine": "qwen-cpu",
+      "model_source": "qwen-lm/qwen-3/transformers/0.6b/1",
+      "requested_shape": "None",
+      "internet": false,
+      "timeout_seconds": 900,
+      "input_set": "initial",
+      "files": 5,
+      "input_bytes": 1002,
+      "verified_all_input_hashes": true,
+      "timing": {
+        "acknowledged_at": "2026-12-26T06:05:42.508278532Z",
+        "acknowledgement_source": "local_batch_receipt",
+        "script_finished_at": "2026-12-26T06:06:58Z",
+        "script_seconds": 68,
+        "script_started_at": "2026-12-26T06:05:50Z",
+        "seconds_to_script_start": 7.492
+      },
+      "command_sha256": "6355d9bc53504ebbb3d32c6dc078394344e7d8ca5ccd475fc27146b3476c689b",
+      "result_sha256": "e8890ae52d1566c169d1f35465c870a3c23ac5ea80b1d6d7a47d30bbce69a743",
+      "result_bytes": 3280,
+      "cpu": {
+        "os_cpu_count": 4,
+        "memory_limit_bytes": 32212254720,
+        "python": "3.13.18",
+        "arch": "x86_64"
+      },
+      "model_loads": 1,
+      "workflow_completed": true,
+      "worker_answers_correct": null,
+      "grading": {
+        "completed": 6,
+        "worker_graded": 0,
+        "worker_correct": 0,
+        "worker_success": true,
+        "worker_disagreements": 0,
+        "host_correct": 3,
+        "host_passed": false,
+        "key_sha256": "6e0c20395794b0468dfdd0d88ec48ba57cb50694559d2481915635ed9d625e8c"
+      },
+      "compared_with": "qwen-initial",
+      "tasks": [
+        {
+          "id": "extract",
+          "answer": "14:30",
+          "finish": "stop",
+          "seconds": 1.5792,
+          "tokens": 6,
+          "worker_passed": null,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true
+        },
+        {
+          "id": "lookup",
+          "answer": "The item with the largest quantity is **K17** with a quantity of **7**.",
+          "finish": "stop",
+          "seconds": 3.1082,
+          "tokens": 21,
+          "worker_passed": null,
+          "host_passed": false,
+          "grading_reason": "mismatch",
+          "same_answer": true,
+          "same_finish": true
+        },
+        {
+          "id": "sum",
+          "answer": "Add all three quantities:\n\n- K17,7  \n- Q42,19  \n- M03,5  \n\nTotal = 7 +",
+          "finish": "length",
+          "seconds": 4.5678,
+          "tokens": 32,
+          "worker_passed": null,
+          "host_passed": false,
+          "grading_reason": "non_stop",
+          "same_answer": true,
+          "same_finish": true
+        },
+        {
+          "id": "classify",
+          "answer": "refund",
+          "finish": "stop",
+          "seconds": 0.7928,
+          "tokens": 2,
+          "worker_passed": null,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true
+        },
+        {
+          "id": "translate",
+          "answer": "Osaka",
+          "finish": "stop",
+          "seconds": 1.0774,
+          "tokens": 3,
+          "worker_passed": null,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true
+        },
+        {
+          "id": "binary",
+          "answer": "The input numbers are unsigned byte values, meaning they range from 0 to 255.\n\nWe need to convert each of these unsigned byte values to their",
+          "finish": "length",
+          "seconds": 4.5509,
+          "tokens": 32,
+          "worker_passed": null,
+          "host_passed": false,
+          "grading_reason": "non_stop",
+          "same_answer": true,
+          "same_finish": true
+        }
+      ],
+      "torch": "2.11.0+cpu",
+      "transformers": "5.20.2",
+      "device": "cpu",
+      "dtype": "float32"
+    }
+  ]
+}

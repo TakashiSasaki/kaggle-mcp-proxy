@@ -119,6 +119,10 @@ func TestVersionedResultGuidanceUsesBooleanEvidence(t *testing.T) {
 		{`"success":false,"generation_completed":true,"answers_correct":"false"`, "task-specific"},
 		{`"success":false,"generation_completed":"true","answer_correct":false`, ""},
 		{`"success":true,"generation_completed":true`, ""},
+		{`"success":true,"generation_completed":true,"tasks_completed":1,"tasks_graded":0,"tasks_correct":0,"answers_correct":null,"results":[{"passed":null}]`, "ungraded"},
+		{`"success":true,"generation_completed":true,"tasks_completed":2,"answers_correct":null,"results":[{"passed":true},{"passed":null}]`, "ungraded"},
+		{`"success":true,"generation_completed":true,"tasks_completed":1,"answers_correct":true,"results":[{"passed":false}]`, "inconsistent"},
+		{`"success":true,"generation_completed":true,"tasks_completed":1,"answers_correct":true,"results":[{"passed":true}]`, ""},
 		{`"generation_completed":true`, ""},
 	} {
 		report = "{" + tc.body + "}"
@@ -126,6 +130,38 @@ func TestVersionedResultGuidanceUsesBooleanEvidence(t *testing.T) {
 		var got struct{ Next string }
 		if env.Result == nil || env.Result.IsError || json.Unmarshal(env.Result.StructuredContent, &got) != nil || (tc.hint == "" && got.Next != "") || !strings.Contains(got.Next, tc.hint) {
 			t.Errorf("guidance for %s: %+v", report, got)
+		}
+	}
+}
+
+func TestTaskGradingChecksCountsAndBooleanVerdicts(t *testing.T) {
+	for _, tc := range []struct{ extra, status string }{
+		{`"tasks_completed":2,"answers_correct":true,"results":[{"passed":true},{"passed":true}]`, "complete"},
+		{`"tasks_completed":2,"answers_correct":false,"results":[{"passed":false},{"passed":true}]`, "complete"},
+		{`"tasks_completed":2,"answers_correct":false,"results":[{"passed":false},{"passed":null}]`, "partial"},
+		{`"tasks_completed":2,"answers_correct":null,"results":[{"passed":null},{"passed":null}]`, "ungraded"},
+		{`"tasks_completed":2,"tasks_graded":2,"answers_correct":null,"results":[{"passed":true},{"passed":null}]`, "inconsistent"},
+		{`"tasks_completed":2,"tasks_correct":0,"answers_correct":true,"results":[{"passed":true},{"passed":true}]`, "inconsistent"},
+		{`"tasks_completed":2,"answers_correct":true,"results":[{"passed":"true"},{"passed":true}]`, "inconsistent"},
+		{`"tasks_completed":2,"answers_correct":true,"results":[{},{"passed":true}]`, "inconsistent"},
+		{`"tasks_completed":2,"answers_correct":true,"results":[{"passed":true}]`, "inconsistent"},
+		{`"tasks_completed":"2","answers_correct":true,"results":[]`, "inconsistent"},
+		{`"success":true,"tasks_completed":1,"answers_correct":false,"results":[{"passed":false}]`, "inconsistent"},
+		{`"answer_correct":true`, ""},
+	} {
+		var report map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(`{"generation_completed":true,`+tc.extra+`}`), &report); err != nil {
+			t.Fatal(err)
+		}
+		got := taskGrading(report)
+		if tc.status == "" && got == nil {
+			continue
+		}
+		if got["status"] != tc.status {
+			t.Fatalf("%s: %v", tc.extra, got)
+		}
+		if tc.status == "partial" && (got["graded"] != 1 || got["completed"] != 2 || got["correct"] != 0) {
+			t.Fatalf("bad counts: %v", got)
 		}
 	}
 }

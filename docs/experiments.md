@@ -58,6 +58,21 @@ the deployed build. Only the embedded copies are covered by the server's
 skill manifest. Check the actual schema on each connection before calling
 a tool. Do not submit a job to discover the guide.
 
+### Keep grading separate from execution
+
+For `run_tasks.py` reports, inspect `reported_grading` on the
+`local_kernel_result` response or the nested `result` from
+`local_batch_lookup`. From 0.3.14 the bridge counts the worker's per-item
+boolean verdicts and checks its totals. A `complete` grading status means
+all items were graded, even if some were wrong. For `partial` or `ungraded`,
+only `graded` items contributed to `correct`. If the status is `inconsistent`,
+inspect the saved answers before using a score. This summary is absent on
+other formats and is not an independent check of the key.
+
+Use `--withhold-key` to leave the task key out of a worker. After the run,
+[score_tasks.py](../examples/score_tasks.py) grades the saved answers
+on the host. See the [commands and observed results](task-sessions-ja.md#host-grading).
+
 ## Stage private inputs before requesting compute
 
 For 1–32 small non-secret files, call `local_dataset_create` with **flat**

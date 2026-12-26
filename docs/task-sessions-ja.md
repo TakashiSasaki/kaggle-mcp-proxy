@@ -50,7 +50,8 @@ MCP はセッション管理を行う。対話のクライアントは Jupyter �
   トークン数は別に確認する。Glimmer のコンテキスト設定は1,024。
 - 解答キーは入力フォルダの外に置く。`{"lookup":["Q42"]}` のようにタスク ID を
   受理する文字列のリストに対応付ける。キーは採点用コードに含まれるため、
-  モデル側と独立した盲検評価には外部採点が必要。タスクと回答は実行命令に変換しない。
+  ホストだけで採点する場合は [外部採点](#host-grading)の手順を使う。
+  タスクと回答は実行命令に変換しない。
 - 大きなモデルは Kaggle Models の固定版を参照する。
   データは小さければ `local_dataset_create` に渡せる。合計1 MiB、
   32ファイルまで。これを超える場合は
@@ -114,6 +115,63 @@ uv run examples/run_tasks.py "$ENGINE" --run-id "$RUN_ID" --output "$RUN_DIR" \
 python3 examples/run_tasks.py "$ENGINE" --prepare-batch --dataset "$DATASET" \
   --run-id "batch-$(date -u +%Y%m%d-%H%M%S)" --output "$RUN_DIR/batch.request.json"
 ```
+
+<a id="host-grading"></a>
+## ホストで正解表を管理して採点する
+
+`run_tasks.py` に `--withhold-key` を付けると、サンプルと追加の依頼を含む
+タスクの正解表をワーカーに渡さない。`--key` は送信側には指定しない。
+正解表は入力ディレクトリの外に置く。指示や入力データ自体に含まれる情報は
+ワーカーに送信される。作業ブランチの直接公開やドラフト PR の例とは併用しない。
+
+対話実行の後は手元のディレクトリを指定する。
+
+```sh
+python3 examples/score_tasks.py --interactive "$RUN_DIR/$RUN_ID" \
+  --output "$RUN_DIR/$RUN_ID/score.json"
+```
+
+バッチ用には次のように引数を生成する。
+
+```sh
+python3 examples/run_tasks.py qwen-cpu --prepare-batch --withhold-key \
+  --dataset "$DATASET" --run-id "grade-$(date -u +%Y%m%d-%H%M%S)" \
+  --output "$RUN_DIR/grade.request.json"
+```
+
+同じ5ファイルを含む非公開 Dataset を使う。この JSON を
+`local_batch_submit` に1回だけ渡す。結果の照合とホスト採点は次の順で実施する。
+
+```sh
+python3 examples/record_runs.py --history "$RUN_DIR/grade.history.jsonl" \
+  --interval 120 --watch-seconds 7200 "$RUN_DIR/grade.request.json"
+python3 examples/score_tasks.py --batch "$RUN_DIR/grade.request.json" \
+  --history "$RUN_DIR/grade.history.jsonl" --output "$RUN_DIR/score.json"
+```
+
+- カスタム入力は採点時にも `--inputs DIR`、加えて `--key KEY.json` を指定する。
+  追加ファイルを使った場合は `live` も採点対象に含める。
+- [採点スクリプト](../examples/score_tasks.py) はネットワークを使わず、
+  保存したコードも実行しない。入力ファイルと結果の SHA-256、依頼 ID と順序、
+  対話の終了処理またはバッチの版とログに由来する照合記録を確認する。
+  元ファイルと履歴は信頼できる場所で保管する。
+- 終了コードは0が全問合格、1が不合格を含む、2が照合不能。
+  出力先は新規ファイルを指定する。各タスクの判定、ホストとワーカーの
+  採点差、結果と採点キーのハッシュを保存する。実際の回答は元の結果に残る。
+  判定は文字列と終了理由による。自由記述の品質までは評価しない。
+- MCP 0.3.14以降では結果の `reported_grading` にワーカーの採点状況が入る。
+  `completed` は処理数、`graded` は採点数、`correct` はそのうちの正解数。
+  `status=ungraded` のときはワーカー側の正解率は未定義。
+  `status=inconsistent` のときは集計を使う前に回答と記録を再確認する。
+
+12月26日の全5対話、計32件をホストで再採点し、ワーカーの判定と全件一致した。
+さらに同日06:05:42.508 UTC、CPU バッチに Qwen3-0.6B、同じ6問、追加ファイルなし、
+正解表なし、Internet 無効、上限900秒を指定した。コード開始まで7.492秒、
+実行68秒。ワーカーは処理成功、採点0件、`answers_correct=null`。
+ホストでは時刻、分類、翻訳の3件が正解で **3/6**。初回の対話での共通6問と
+回答、終了理由がすべて一致した。[各回答と判定の JSON](results/task-batches-20261226.json)
+に実行条件と処理時間を収録した。ログと結果ファイルで照合した SHA-256 は
+`e8890ae52d1566c169d1f35465c870a3c23ac5ea80b1d6d7a47d30bbce69a743`。
 
 ## Git での回収と提出
 

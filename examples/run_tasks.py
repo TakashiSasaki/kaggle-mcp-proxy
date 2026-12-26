@@ -44,9 +44,10 @@ def git_identity():
 
 
 def prepare_tasks(engine, notebook, dataset, run_id, folder, expected, author=None, submission="bundle",
-                  live_prompt=None, demo_note=True):
+                  live_prompt=None, demo_note=True, withhold_key=False):
     live.require(submission in ("bundle", "rehearse", "branch", "draft-pr"))
     live.require(submission == "bundle" or author)
+    live.require(not withhold_key or (not expected and submission in ("bundle", "rehearse")))
     if submission in ("branch", "draft-pr"):
         live.require(live_prompt is None)
         # Only these synthetic file names and digests may be published by this example.
@@ -90,7 +91,7 @@ def prepare_tasks(engine, notebook, dataset, run_id, folder, expected, author=No
     cfg = dict(run_id=run_id, dataset=dataset, engine=engine, files=files, model_code=job["code"],
                note_digest=task_worker.sha(note.encode()) if note is not None else None,
                note_instruction=instruction,
-               expected={**expected, "live": ["K9Z7"]} if note and live_prompt is None else expected,
+               expected={**expected, "live": ["K9Z7"]} if note and live_prompt is None and not withhold_key else expected,
                author=author, submission=submission)
     worker = (HERE / "task_worker.py").read_text(encoding="utf-8")
     helpers = (HERE / "task_publish.py").read_text(encoding="utf-8") if author else ""
@@ -126,7 +127,11 @@ def main():
     note.add_argument("--live-file", type=Path, help="Extra non-secret UTF-8 task up to 2048 bytes for this "
                       "interactive session only. Use id live in the key.")
     note.add_argument("--no-note", action="store_true", help="Skip the built-in session input probe")
-    parser.add_argument("--key", type=Path, help="Optional JSON map of task IDs to accepted answers, sent to the worker for grading")
+    grading = parser.add_mutually_exclusive_group()
+    grading.add_argument("--key", type=Path, help="JSON map of task IDs to accepted answers, sent to the worker for grading")
+    grading.add_argument("--withhold-key", action="store_true",
+                         help="Send no task answer key, including for the sample and live probe. "
+                              "Use score_tasks.py on the host after the run.")
     parser.add_argument("--git-demo", action="store_true", help="Send configured Git name and email to the worker, "
                         "clone the public example, test and commit locally. Defaults to a private bundle.")
     parser.add_argument("--submit", default="bundle", choices=["bundle", "rehearse", "branch", "draft-pr"],
@@ -138,6 +143,8 @@ def main():
         parser.error("--live-file needs an interactive notebook")
     if args.live_file and args.submit in ("branch", "draft-pr"):
         parser.error("Only the built-in public fixture can be submitted in this example")
+    if args.withhold_key and args.submit in ("branch", "draft-pr"):
+        parser.error("Publishing the example requires its built-in grading key")
     if args.prepare_batch and args.git_demo:
         parser.error("Git publication is limited to interactive sessions in this example")
     if args.submit != "bundle" and not args.git_demo:
@@ -148,11 +155,15 @@ def main():
         live.require(not args.live_file.is_symlink() and args.live_file.is_file()
                      and args.live_file.stat().st_size <= 2048)
         live_prompt = args.live_file.read_bytes().decode("utf-8")
-    key = (json.loads(args.key.read_text(), object_pairs_hook=task_worker.unique_fields)
-           if args.key else (KEY if args.inputs == DEMO else {}))
+    key = KEY if args.inputs == DEMO and not args.withhold_key else {}
+    if args.key:
+        if args.key.resolve().is_relative_to(args.inputs.resolve()):
+            parser.error("Keep the answer key outside the dataset input folder")
+        key = json.loads(args.key.read_text(), object_pairs_hook=task_worker.unique_fields)
     job, create = prepare_tasks(args.engine, args.notebook, args.dataset, args.run_id, args.inputs,
                                 key, git_identity() if args.git_demo else None, args.submit,
-                                live_prompt, demo_note=not args.no_note and args.inputs == DEMO)
+                                live_prompt, demo_note=not args.no_note and args.inputs == DEMO,
+                                withhold_key=args.withhold_key)
     if args.prepare_batch:
         live.save(job, args.output)
         return 0

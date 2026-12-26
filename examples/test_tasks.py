@@ -78,6 +78,17 @@ class TaskTest(unittest.TestCase):
             self.assertEqual(job["owner"], "example")
             self.assertEqual(job["machine_shape"], shape)
 
+    def test_withhold_task_key_including_demo_and_live_probe(self):
+        for notebook in [None, SLUG]:
+            job, _ = tasks.prepare_tasks("qwen-cpu", notebook, DATASET, RUN, tasks.DEMO, {}, withhold_key=True)
+            self.assertEqual(config(job)["expected"], {})
+            self.assertNotIn("K9Z7", job["code"])
+            self.assertNotIn("Q42", job["code"])
+            if notebook:
+                self.assertEqual(job["session_note"], tasks.NOTE)
+        with self.assertRaises(ValueError):
+            tasks.prepare_tasks("qwen-cpu", SLUG, DATASET, RUN, tasks.DEMO, tasks.KEY, withhold_key=True)
+
     def test_separate_live_prompt_and_no_secret_in_request(self):
         text = "What is the time in this note? 17:30"
         job, _ = tasks.prepare_tasks("qwen-cpu", SLUG, DATASET, RUN, self.inputs, {}, live_prompt=text)
