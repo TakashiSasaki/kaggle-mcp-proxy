@@ -2,6 +2,27 @@
 
 2026-12-26 の更新では[事前入力・対話での複数推論・Git 提出](task-sessions-ja.md)と [Skills over MCP 経由の手順配信](experiments.md#read-the-guide-over-mcp)を追加した。12月20日受付の TPU の E5 推論は完了し、T4 と同じ3問に正解した。[再検証の条件と監視手順](accelerator-runs-ja.md)を参照。
 
+## 最初に確認すること
+
+このホストでは Kaggle MCP を優先する。実行前に接続のツールと引数、
+既存ジョブ、利用枠、モデルの固定版とアクセスを確認する。
+公式ツールは `request` の内側、`local_*` は直下に引数を置く。
+手順は `local_experiment_guide` の `topic=workflow`、実測は
+`topic=measurements`。Skills over MCP の入口は `skill://kaggle-experiments/SKILL.md`。
+
+| やりたいこと | 最初の操作 | 見落としやすい点 |
+| --- | --- | --- |
+| [バッチで処理する](experiments.md#submitting-and-checking-a-run) | ソースと固有の `run_id` を保存して `local_batch_submit` | 応答が途切れたら `local_batch_lookup`。待機中に重複投入しない |
+| [対話で複数の依頼を処理する](task-sessions-ja.md) | 非公開スクリプトに `create_notebook_session`、`local_sessions_list` と `local_session_recover` で接続準備を照合 | セル実行は Jupyter。自分のカーネルを削除し、照合済みセッションをキャンセルする |
+| [入力を事前に置く](experiments.md#stage-private-inputs-before-requesting-compute) | 非公開 Dataset。1 MiB・32ファイル以内なら `local_dataset_create` | READY、非公開、版、件数と実行側 SHA-256 を照合。追加の短い依頼には Jupyter でファイルを渡せる |
+| [実機を選ぶ](accelerator-runs-ja.md) | CPU バッチは文字列 `"None"`。GPU・TPU は `get_accelerator_quota` | 週の残枠と即時の割当は別。T4 の FP16、TPU の JAX 等で実機と計算先を確認する |
+| [正解率を調べる](task-sessions-ja.md#host-grading) | 保存版、ログ、結果ハッシュの一致を確認し、処理数と採点数を読む | `COMPLETE` や `success=true` だけでは判定不能。正解表をホストに保持する方式も使える |
+| [Git で提出する](task-sessions-ja.md) | 固定版を取得し、差分とテストを確認する | 小さい bundle は隔離して検証。実際の GitHub 公開には承認と専用の権限が必要。ホストの資格情報は渡さない |
+
+署名付き URL、トークン、生の入力や非公開 ID を公開ログに含めない。
+CLI を併用した場合は経路を記録する。CLI の `kernels push` はバッチ、
+`logs -f` はログ追跡に使う。
+
 ### 古いツール一覧から参照する場合
 
 12月26日 05:56 UTC、ホストの 0.3.12 は90ツール。新しい Codex app-server で
