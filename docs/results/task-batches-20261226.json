@@ -121,6 +121,187 @@
       "transformers": "5.20.2",
       "device": "cpu",
       "dtype": "float32"
+    },
+    {
+      "engine": "glimmer-t4",
+      "model_source": "dangkhoa2016/bartowski-muse-glimmer-30b-gguf/gguf/q4-k-m/1",
+      "requested_shape": "NvidiaTeslaT4",
+      "internet": true,
+      "timeout_seconds": 1500,
+      "input_set": "initial",
+      "files": 5,
+      "input_bytes": 1002,
+      "verified_all_input_hashes": true,
+      "timing": {
+        "acknowledged_at": "2026-12-26T05:27:19.428133171Z",
+        "acknowledgement_source": "local_batch_receipt",
+        "script_finished_at": "2026-12-26T06:56:50Z",
+        "script_seconds": 369,
+        "script_started_at": "2026-12-26T06:50:41Z",
+        "seconds_to_script_start": 5001.572
+      },
+      "command_sha256": "e60e31c31cfd9f6be9fe2bc424975135605cc7e75d38869f974b73eab08a076d",
+      "result_sha256": "855f7abc7efad9bf389ed1c261829c7a0fc30b022b9477411f5f35ba83ff1cbe",
+      "result_bytes": 6114,
+      "cpu": {
+        "os_cpu_count": 4,
+        "memory_limit_bytes": 32212254720,
+        "python": "3.13.16",
+        "arch": "x86_64"
+      },
+      "model_loads": 1,
+      "workflow_completed": true,
+      "worker_answers_correct": true,
+      "grading": {
+        "completed": 6,
+        "worker_graded": 6,
+        "worker_correct": 6,
+        "worker_success": true,
+        "worker_disagreements": 0,
+        "host_correct": 6,
+        "host_passed": true,
+        "key_sha256": "6e0c20395794b0468dfdd0d88ec48ba57cb50694559d2481915635ed9d625e8c"
+      },
+      "compared_with": "glimmer-initial",
+      "tasks": [
+        {
+          "id": "extract",
+          "answer": "14:30",
+          "finish": "stop",
+          "worker_passed": true,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true,
+          "timings": {
+            "cache_n": 0,
+            "predicted_ms": 20059.228,
+            "predicted_n": 61,
+            "predicted_per_second": 2.991142,
+            "prompt_ms": 67784.245,
+            "prompt_n": 104
+          }
+        },
+        {
+          "id": "lookup",
+          "answer": "Q42",
+          "finish": "stop",
+          "worker_passed": true,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4378.052,
+            "predicted_n": 60,
+            "predicted_per_second": 13.476313,
+            "prompt_ms": 377.436,
+            "prompt_n": 42
+          }
+        },
+        {
+          "id": "sum",
+          "answer": "31",
+          "finish": "stop",
+          "worker_passed": true,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4314.565,
+            "predicted_n": 59,
+            "predicted_per_second": 13.442838,
+            "prompt_ms": 375.377,
+            "prompt_n": 40
+          }
+        },
+        {
+          "id": "classify",
+          "answer": "refund",
+          "finish": "stop",
+          "worker_passed": true,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4328.753,
+            "predicted_n": 59,
+            "predicted_per_second": 13.398778,
+            "prompt_ms": 399.117,
+            "prompt_n": 49
+          }
+        },
+        {
+          "id": "translate",
+          "answer": "Osaka",
+          "finish": "stop",
+          "worker_passed": true,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4407.817,
+            "predicted_n": 60,
+            "predicted_per_second": 13.385311,
+            "prompt_ms": 449.809,
+            "prompt_n": 56
+          }
+        },
+        {
+          "id": "binary",
+          "answer": "255",
+          "finish": "stop",
+          "worker_passed": true,
+          "host_passed": true,
+          "grading_reason": "match",
+          "same_answer": true,
+          "same_finish": true,
+          "timings": {
+            "cache_n": 49,
+            "predicted_ms": 4344.96,
+            "predicted_n": 59,
+            "predicted_per_second": 13.3488,
+            "prompt_ms": 409.594,
+            "prompt_n": 50
+          }
+        }
+      ],
+      "gpu_inventory": [
+        "0, Tesla T4, 7.5, 15360, 580.178.04",
+        "1, Tesla T4, 7.5, 15360, 580.178.04"
+      ],
+      "ready_seconds": 254.21,
+      "runtime_seconds": 21.52,
+      "copy_seconds": 89.4,
+      "generation_peaks": {
+        "0": {
+          "memory_mib": 7957,
+          "samples": 442,
+          "utilization_percent": 68
+        },
+        "1": {
+          "memory_mib": 8479,
+          "samples": 442,
+          "utilization_percent": 67
+        }
+      },
+      "gpu_placement_verified": true,
+      "model_buffers_mib": {
+        "CUDA0": 7622.43,
+        "CUDA1": 8148.23
+      },
+      "offloaded_layers": [
+        53,
+        53
+      ],
+      "device": "cuda"
     }
   ]
 }

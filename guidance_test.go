@@ -114,7 +114,7 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	requireGuidance(t, tools["local_dataset_create"], "private", "1 MiB", "SHA-256", "upload_id", "local_dataset_lookup", "QuickSave", "READY", "dataset_sources")
 	requireGuidance(t, tools["local_dataset_lookup"], "outcome_unknown", "next_read", "get_dataset_info")
 	requireGuidance(t, fields["dataset_sources"].(map[string]any)["description"].(string), "local_dataset_create", "READY", "hashes")
-	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "get_accelerator_quota", cpuGuidance, acceleratorGuidance)
+	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "single model load", "get_accelerator_quota", cpuGuidance, acceleratorGuidance)
 	requireGuidance(t, tools["local_batch_submit"], "model_consent_required", "user", "batch_gpu_session_limit", "flat arguments", "create_notebook_session", "cleanup")
 	requireGuidance(t, tools["local_sessions_list"], "record_id", "local_session_recover", "outcome_unknown")
 	requireGuidance(t, tools["local_session_register"], "session_id", "local_sessions_list", "operation")
@@ -135,7 +135,7 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	requireGuidance(t, tools["local_model_catalog"], "model_source", "model_consent_required", "Never accept", "untrusted")
 	requireGuidance(t, cpuGuidance, `CPU ("None")`, "Observed", "4 logical CPUs", "30 GiB", "12 hours", "Weekly CPU limit unknown")
 	requireGuidance(t, acceleratorGuidance, "allowed and compatible", "prefer T4", "local trials", "queue for hours")
-	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "same version", "allocation", "reported_grading")
+	requireGuidance(t, tools["local_batch_lookup"], "QUEUED", "RUNNING", "progress_read", "same version", "allocation", "reported_grading")
 	requireGuidance(t, tools["local_kernel_result"], "reported_grading", "ungraded")
 	for _, name := range []string{"local_batch_lookup", "local_sessions_list", "local_model_catalog"} {
 		requireGuidance(t, tools[name], "experiment_guide")

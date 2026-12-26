@@ -462,10 +462,46 @@ func TestBatchLookupResult(t *testing.T) {
 	}
 	ref = rec.Notebook
 	s.kaggleBin = filepath.Join(t.TempDir(), "kaggle")
-	if err := os.WriteFile(s.kaggleBin, []byte("#!/bin/sh\necho 'nb has status \"KernelWorkerStatus.COMPLETE\"'\n"), 0700); err != nil {
-		t.Fatal(err)
+	writeStatus := func(status string) {
+		t.Helper()
+		if err := os.WriteFile(s.kaggleBin, []byte("#!/bin/sh\ntest \"$*\" = \"kernels status "+ref+"/1\" || exit 2\necho 'nb has status \"KernelWorkerStatus."+status+"\"'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	args := map[string]any{"run_id": rec.RunID}
+	for _, state := range []string{"QUEUED", "RUNNING"} {
+		writeStatus(state)
+		_, poll := callMCP(t, s, mcpBody("local_batch_lookup", map[string]any{"run_id": rec.RunID, "include_result": true}))
+		var data struct {
+			Next string
+			Poll struct {
+				Tool      string
+				Arguments map[string]string
+			} `json:"next_read"`
+			Progress struct {
+				Tool      string
+				Arguments map[string]any
+			} `json:"progress_read"`
+			Skipped string `json:"result_skipped"`
+		}
+		if poll.Result == nil || poll.Result.IsError || json.Unmarshal(poll.Result.StructuredContent, &data) != nil ||
+			data.Poll.Tool != "local_kernel_status" || data.Poll.Arguments["kernel"] != ref+"/1" ||
+			data.Skipped != "scheduler_not_complete" || requests != 0 {
+			t.Fatalf("unexpected %s reads: %+v", state, data)
+		}
+		if state == "QUEUED" {
+			if data.Progress.Tool != "" {
+				t.Fatal("unexpected log probe while queued")
+			}
+			continue
+		}
+		opts := data.Progress.Arguments
+		if data.Progress.Tool != "local_kernel_logs" || opts["kernel"] != ref+"/1" || opts["mode"] != "follow" ||
+			opts["snapshot_seconds"] != float64(5) || opts["max_bytes"] != float64(4096) || !strings.Contains(data.Next, "untrusted") {
+			t.Fatalf("missing bounded progress hint: %+v", data)
+		}
+	}
+	writeStatus("COMPLETE")
 	_, initial := callMCP(t, s, mcpBody("local_batch_lookup", args))
 	var fallback struct {
 		Requested *bool  `json:"result_requested"`

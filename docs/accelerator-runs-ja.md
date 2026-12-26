@@ -60,10 +60,23 @@ QUEUED のときは同じ版の状態を時間を空けて照会する。
 
 ```sh
 python3 examples/record_runs.py --history "$RUN_DIR/history.jsonl" \
-  --interval 150 --watch-seconds 129600 "$RUN_DIR"/*.request.json
+  --queue-status-only --interval 150 --watch-seconds 129600 "$RUN_DIR"/*.request.json
 ```
 
 監視秒数を省略すると1回だけ確認する。定期照会では各周回の後に指定秒数を待つ。
+`--queue-status-only` は、保存ソース、設定、入力、版が一致した QUEUED の
+ジョブで、次回以降の照会を `local_kernel_status` に絞る。同じ版で引き続き
+待機中の履歴は `status_only=true`、`metadata_verified=null` となり、
+`detail.last_metadata_check_at` に前回の詳細照合時刻が入る。
+別の状態や版を受け取ると、受付記録から再確認する。再起動後も最初は詳細照合になる。
+毎回メタデータを確認したいときはこのオプションを外す。
+
+12月26日の実測では、待機中の E5 TPU の同じ版に対して、詳細照合と状態のみの
+照会を順に2組行った。1組目は1.328秒と0.794秒、2組目は1.867秒と1.296秒。
+ホストのループバックを経由した各1回の計測。実際の監視で詳細1回、状態2回の
+履歴を確認した。完了した [Glimmer バッチ](glimmer-t4.md) の待機時記録を
+使った再検証でも、完了を検知してから版と入力、保存ログ、結果を照合できた。
+
 終了値は各ジョブの最終コードの最大値。0は検証合格、1は採点失敗または
 スケジューラの失敗・キャンセル、2は照合不能、3は処理待ち。0と1は次回以降の
 照会対象から外れる。エラー時にもジョブの再投入・キャンセルは行わない。

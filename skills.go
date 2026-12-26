@@ -186,7 +186,7 @@ func experimentGuideLink() map[string]any {
 // Tools-only hosts can read the same material without an extension client.
 var experimentGuideTool = map[string]any{
 	"name":        "local_experiment_guide",
-	"description": "Read the built-in Kaggle experiment skill without spending quota. Start with workflow for private inputs, batch recovery, interactive Jupyter cleanup and Git branches. Use measurements for T4, TPU and model grades. One interactive Glimmer load served seven tasks. Weekly quota does not guarantee availability. COMPLETE still requires output verification. Identical to the files of " + skillURI + ".",
+	"description": "Read the built-in Kaggle experiment skill without spending quota. Start with workflow for private inputs, batch recovery, interactive Jupyter cleanup and Git branches. Use measurements for T4, TPU and model grades. One Glimmer load served six tasks in batch and seven in a separate interactive trial. Weekly quota does not guarantee availability. COMPLETE still requires output verification. Identical to the files of " + skillURI + ".",
 	"inputSchema": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"topic": map[string]any{"type": "string", "enum": []string{"workflow", "measurements"}, "description": "Default workflow. Choose measurements for dated observations. Check the returned topic."}}},
 	"annotations": map[string]any{"readOnlyHint": true, "openWorldHint": false, "idempotentHint": true, "destructiveHint": false},
