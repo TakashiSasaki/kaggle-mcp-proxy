@@ -25,15 +25,30 @@ def save(path, state):
             os.unlink(tmp)
 
 
+def parse_json_list(stdout):
+    text = stdout.strip()
+    try:
+        items = json.loads(text)
+    except json.JSONDecodeError:
+        lines = text.splitlines()
+        while lines and (not lines[0].strip() or lines[0].lstrip().lower().startswith('warning:')):
+            lines.pop(0)
+        trimmed = '\n'.join(lines).lstrip()
+        if not trimmed.startswith('['):
+            raise
+        items = json.loads(trimmed)
+    if not isinstance(items, list):
+        raise ValueError('unexpected notebook list response')
+    return items
+
+
 def list_kernels(kaggle):
     refs = []
     for page in range(1, 1001):
         r = subprocess.run([kaggle, 'kernels', 'list', '--mine', '--page-size', '200', '--page', str(page), '--format', 'json'], capture_output=True, text=True, timeout=90, check=True)
         if r.stdout.strip() == 'Not found' and page > 1:
             break
-        items = json.loads(r.stdout)
-        if not isinstance(items, list):
-            raise ValueError('unexpected notebook list response')
+        items = parse_json_list(r.stdout)
         for item in items:
             ref = item.get('ref')
             if not ref:
