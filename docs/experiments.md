@@ -755,6 +755,29 @@ token, signed URL or generated answer is needed for replay protection.
   Use a confirmed numeric session ID with `cancel_notebook_session` when
   appropriate. `local_kernel_delete` removes the entire notebook.
 
+## Stopping a batch
+
+Plan for access to Kaggle session management before submitting a job you
+may need to stop. The runtime limit excludes queue time. Stopping a local
+watcher leaves the remote job in place.
+
+1. Use `local_batch_lookup` with the original `run_id` and refresh enabled.
+   From 0.3.16 a verified `QUEUED` or `RUNNING` job returns
+   `cancellation_guidance`. Keep its private `notebook_url` and versioned
+   `kernel` together. The link may open a newer version.
+2. If authorized to cancel, match the owner, notebook and exact version
+   in [Kaggle session management](https://www.kaggle.com/docs/efficient-gpu-usage).
+   Cancel only the matching job. A batch receipt lacks the numeric
+   `kernelSessionId` required by `cancel_notebook_session`.
+   [The CLI issue on session IDs](https://github.com/Kaggle/kaggle-cli/issues/1169)
+   describes the same limitation for status and metadata. Never substitute
+   a notebook ID, version, `run_id` or interactive `record_id`. Keep the
+   notebook and its outputs. If the target cannot be verified or the UI
+   is unavailable, report the last observation and the risk of a later start.
+3. Read the same version via `next_read`. During `CANCEL_REQUESTED` allow
+   time for the request to finish. Confirm `CANCEL_ACKNOWLEDGED` or report
+   the actual terminal state if the job finished first. Check quota separately.
+
 ## CLI and upstream comparison
 
 | Task | CLI 2.2.5 | MCP |

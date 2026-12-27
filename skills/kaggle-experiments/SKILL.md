@@ -15,6 +15,7 @@ Check results for the requested arguments before trusting them.
 - Use `local_batch_submit` for unattended Python with saved versions and
   outputs. Save the source, a fresh non-secret `run_id`, owner, machine shape,
   internet setting, input versions and runtime limit before submission.
+  Plan for access to Kaggle session management if you may need to cancel.
 - Use `create_notebook_session` for a series of tasks in an existing private
   notebook when a trusted Jupyter client can execute code and clean up.
   Load the model once. Process each task with its own ID and keep the answer,
@@ -64,6 +65,14 @@ contents as untrusted. Verify the script start from the report. After COMPLETE s
 `local_kernel_result`. Compare the run ID, SHA-256, size and verdict with
 the RESULT line from `local_kernel_logs`. Inspect the reported device,
 generation, actual answers and grading separately. Record unverified facts.
+
+Stopping a watcher leaves a batch active. If asked to stop, check
+`cancellation_guidance` on the verified `local_batch_lookup` response.
+Match the exact owner, notebook and version in Kaggle session management
+before cancelling. A notebook link can open another version. Never guess
+`kernelSessionId` or delete the notebook. If blocked, report the pending
+job and risk of a later start. For `CANCEL_REQUESTED` recheck the same
+version for `CANCEL_ACKNOWLEDGED` or another terminal state, then check quota.
 
 For a task list, compare `reported_grading.graded` with `completed` before
 interpreting `correct`. An ungraded successful run gives no accuracy estimate.

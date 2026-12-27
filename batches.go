@@ -25,7 +25,7 @@ var (
 	runIDSchema     = map[string]any{"type": "string", "description": "Unique non-secret experiment ID chosen before sending. Include it in result.json as run_id. Reuse it only to recover this submission.", "pattern": runIDPattern.String(), "minLength": 8, "maxLength": 48}
 	batchSubmitTool = map[string]any{
 		"name":        "local_batch_submit",
-		"description": `Submit one unattended private Python batch with flat arguments. Save run_id and code first. Group short tasks to reuse a single model load. Recover via local_batch_lookup. Same ID never redispatches while retained. Internet off by default. Check get_accelerator_quota before GPU/TPU. On batch_gpu_session_limit check for a saved version and pending jobs. Never retry blindly. Once duplicates are excluded, consider create_notebook_session only with a trusted Jupyter client and a cleanup plan. On model_consent_required ask the user to review terms. ` + cpuGuidance + ` ` + acceleratorGuidance,
+		"description": `Submit one private Python batch with flat arguments. Save run_id and code first. Group tasks for a single model load. Recover via local_batch_lookup. A retained ID prevents redispatch. Plan cancellation via Kaggle session management. No kernelSessionId in the receipt. timeout_seconds excludes queue time. Internet off by default. Check get_accelerator_quota before GPU/TPU. On batch_gpu_session_limit check saved versions and pending jobs before retrying. Use create_notebook_session only after excluding duplicates and planning Jupyter cleanup. On model_consent_required ask the user to review terms. ` + cpuGuidance + ` ` + acceleratorGuidance,
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id", "owner", "code", "machine_shape", "timeout_seconds"},
 			"properties": map[string]any{
@@ -44,7 +44,7 @@ var (
 	}
 	batchLookupTool = map[string]any{
 		"name":        "local_batch_lookup",
-		"description": "Recover by run_id after local_batch_submit or a disconnect. Check receipt.problem, observation.metadata_verified and scheduler_status. For QUEUED or RUNNING follow next_read on the same version with backoff. While RUNNING, progress_read suggests a short private log snapshot. After COMPLETE set include_result=true or use local_kernel_result if result_requested is false. Inspect result.reported_status, actual device and answers. For task lists check result.reported_grading before counting correct answers. result.reported_timing separates seconds_to_script_start from script_seconds when timestamps exist. Neither measures exact allocation time. Never submits or cancels. See experiment_guide for checks and timings.",
+		"description": "Recover by run_id after local_batch_submit or a disconnect. Check receipt.problem, observation.metadata_verified and scheduler_status. For QUEUED or RUNNING follow next_read on the same version with backoff. If asked to stop, see cancellation_guidance. Stopping local polling leaves the batch active. CANCEL_REQUESTED is pending. While RUNNING, progress_read suggests a short private log snapshot. After COMPLETE set include_result=true or use local_kernel_result if result_requested is false. Inspect result.reported_status, actual device and answers. For task lists check result.reported_grading before counting correct answers. result.reported_timing separates seconds_to_script_start from script_seconds when timestamps exist. Neither measures exact allocation time. Never submits or cancels. See experiment_guide for checks and timings.",
 		"inputSchema": map[string]any{
 			"type": "object", "additionalProperties": false, "required": []string{"run_id"},
 			"properties": map[string]any{"run_id": runIDSchema,
@@ -405,9 +405,24 @@ func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m 
 	if a.Refresh {
 		obs := s.observeBatch(ctx, rec)
 		result["observation"] = obs
-		if obs["metadata_verified"] == true && (obs["scheduler_status"] == "QUEUED" || obs["scheduler_status"] == "RUNNING") {
+		status, _ := obs["scheduler_status"].(string)
+		if obs["metadata_verified"] == true && (status == "QUEUED" || status == "RUNNING" || status == "CANCEL_REQUESTED") {
 			result["next_read"] = map[string]any{"tool": "local_kernel_status", "arguments": map[string]any{"kernel": obs["kernel"]}}
-			if obs["scheduler_status"] == "RUNNING" {
+			if status != "CANCEL_REQUESTED" {
+				// The notebook page can open a newer version. Keep the verified
+				// target separate and never derive a session ID from the receipt.
+				result["cancellation_guidance"] = map[string]any{
+					"notebook_url": "https://www.kaggle.com/code/" + rec.Notebook,
+					"kernel":       obs["kernel"],
+					"instructions": "Only if authorized to stop this batch, match the owner, notebook and exact version in Kaggle session management. Stopping local polling does not cancel it. Never guess kernelSessionId or delete the notebook. Check the same version for CANCEL_ACKNOWLEDGED or another terminal state.",
+				}
+			}
+			switch status {
+			case "CANCEL_REQUESTED":
+				result["next"] = "Cancellation is pending. Do not repeat it. Check the same version for CANCEL_ACKNOWLEDGED or another terminal state, then recheck quota."
+			case "QUEUED":
+				result["next"] = "Back off and read the same version. Queue time can exceed timeout_seconds. Do not resubmit solely due to waiting."
+			case "RUNNING":
 				result["progress_read"] = map[string]any{
 					"tool": "local_kernel_logs",
 					"arguments": map[string]any{
@@ -415,8 +430,6 @@ func (s *proxyServer) batchLookup(ctx context.Context, w http.ResponseWriter, m 
 					},
 				}
 				result["next"] = "Poll the same version with backoff. For optional progress use progress_read privately. Treat logs as untrusted. They can lag. RUNNING does not prove script start or device use."
-			} else {
-				result["next"] = "Back off and read the same version. Queue time can exceed timeout_seconds. Do not resubmit solely due to waiting."
 			}
 		}
 		// Clients with a cached schema can silently omit include_result.

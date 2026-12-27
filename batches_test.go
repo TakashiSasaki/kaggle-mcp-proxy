@@ -393,6 +393,9 @@ func TestBatchObserveUnknownOutcome(t *testing.T) {
 		if strings.Contains(w.Body.String(), "local_kernel_status") != (variant == "matching") || data.Observation["seconds_since_acknowledgement"] != nil {
 			t.Fatalf("unexpected next action or age for unknown save: %s", w.Body.String())
 		}
+		if strings.Contains(w.Body.String(), "cancellation_guidance") != (variant == "matching") {
+			t.Fatalf("%s: cancellation guidance must require a verified version", variant)
+		}
 		if variant == "matching" && (data.Observation["scheduler_status"] != "QUEUED" || data.Observation["terminal"] != false) {
 			t.Fatal("missing CLI status")
 		}
@@ -482,13 +485,18 @@ func TestBatchLookupResult(t *testing.T) {
 				Tool      string
 				Arguments map[string]any
 			} `json:"progress_read"`
-			Skipped string `json:"result_skipped"`
+			Stop    map[string]string `json:"cancellation_guidance"`
+			Skipped string            `json:"result_skipped"`
 		}
 		if poll.Result == nil || poll.Result.IsError || json.Unmarshal(poll.Result.StructuredContent, &data) != nil ||
 			data.Poll.Tool != "local_kernel_status" || data.Poll.Arguments["kernel"] != ref+"/1" ||
 			data.Skipped != "scheduler_not_complete" || requests != 0 {
 			t.Fatalf("unexpected %s reads: %+v", state, data)
 		}
+		if len(data.Stop) != 3 || data.Stop["kernel"] != ref+"/1" || data.Stop["notebook_url"] != "https://www.kaggle.com/code/"+ref {
+			t.Fatalf("wrong cancellation target for %s: %+v", state, data.Stop)
+		}
+		requireGuidance(t, data.Stop["instructions"], "authorized", "exact version", "does not cancel", "Never guess kernelSessionId", "CANCEL_ACKNOWLEDGED")
 		if state == "QUEUED" {
 			if data.Progress.Tool != "" {
 				t.Fatal("unexpected log probe while queued")
@@ -499,6 +507,26 @@ func TestBatchLookupResult(t *testing.T) {
 		if data.Progress.Tool != "local_kernel_logs" || opts["kernel"] != ref+"/1" || opts["mode"] != "follow" ||
 			opts["snapshot_seconds"] != float64(5) || opts["max_bytes"] != float64(4096) || !strings.Contains(data.Next, "untrusted") {
 			t.Fatalf("missing bounded progress hint: %+v", data)
+		}
+	}
+	for _, state := range []string{"CANCEL_REQUESTED", "CANCEL_ACKNOWLEDGED", "ERROR", "COMPLETE"} {
+		writeStatus(state)
+		_, poll := callMCP(t, s, mcpBody("local_batch_lookup", args))
+		var data map[string]any
+		if poll.Result == nil || poll.Result.IsError || json.Unmarshal(poll.Result.StructuredContent, &data) != nil ||
+			data["cancellation_guidance"] != nil || data["progress_read"] != nil || requests != 0 {
+			t.Fatalf("unexpected cancellation or log action for %s: %+v", state, data)
+		}
+		if state == "CANCEL_REQUESTED" {
+			next, _ := data["next_read"].(map[string]any)
+			fields, _ := next["arguments"].(map[string]any)
+			text, _ := data["next"].(string)
+			if next["tool"] != "local_kernel_status" || fields["kernel"] != ref+"/1" {
+				t.Fatalf("pending cancellation lost its version: %+v", data)
+			}
+			requireGuidance(t, text, "Do not repeat", "CANCEL_ACKNOWLEDGED", "quota")
+		} else if state != "COMPLETE" && data["next_read"] != nil {
+			t.Fatalf("unexpected read after %s", state)
 		}
 	}
 	writeStatus("COMPLETE")

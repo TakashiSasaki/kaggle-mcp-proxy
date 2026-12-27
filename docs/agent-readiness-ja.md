@@ -13,6 +13,7 @@
 | やりたいこと | 最初の操作 | 見落としやすい点 |
 | --- | --- | --- |
 | [バッチで処理する](experiments.md#submitting-and-checking-a-run) | ソースと固有の `run_id` を保存して `local_batch_submit` | 応答が途切れたら `local_batch_lookup`。待機中に重複投入しない |
+| [バッチを止める](experiments.md#stopping-a-batch) | `local_batch_lookup` の `cancellation_guidance` で対象を確認し、Kaggle のセッション管理で所有者・ノートブック・版を照合する | 監視を止めても後から実行され得る。ID は推測しない。`CANCEL_REQUESTED` は処理中。`CANCEL_ACKNOWLEDGED` を確認する |
 | [対話で複数の依頼を処理する](task-sessions-ja.md) | 非公開スクリプトに `create_notebook_session`、`local_sessions_list` と `local_session_recover` で接続準備を照合 | セル実行は Jupyter。自分のカーネルを削除し、照合済みセッションをキャンセルする |
 | [入力を事前に置く](experiments.md#stage-private-inputs-before-requesting-compute) | 非公開 Dataset。1 MiB・32ファイル以内なら `local_dataset_create` | READY、非公開、版、件数と実行側 SHA-256 を照合。追加の短い依頼には Jupyter でファイルを渡せる |
 | [実機を選ぶ](accelerator-runs-ja.md) | CPU バッチは文字列 `"None"`。GPU・TPU は `get_accelerator_quota` | 週の残枠と即時の割当は別。T4 の FP16、TPU の JAX 等で実機と計算先を確認する |

@@ -41,7 +41,7 @@ func TestGuidancePreservesUpstreamCatalog(t *testing.T) {
 		"get_dataset_info":                   {"is_private", "current_version_number", "READY", "list_dataset_files"},
 		"get_dataset_status":                 {"ownerSlug", "datasetSlug", "READY", "local_dataset_lookup", "get_dataset_info", "retry only the read"},
 		"list_dataset_files":                 {"datasetVersionNumber", "pageToken", "SHA-256", "/kaggle/input", "dataset_sources", "datasetDataSources"},
-		"cancel_notebook_session":            {"kernelSessionId", "Jupyter", "quota"},
+		"cancel_notebook_session":            {"kernelSessionId", "Jupyter", "quota", "local_batch_lookup", "exact version", "session management"},
 		"list_notebook_session_output":       {"versionLabel", "local_kernel_logs", "local_kernel_result"},
 		"download_notebook_output":           {"versionNumber", "filePath", "signed links", "expected_run_id"},
 		"search_notebooks":                   {"PublicAndUsersPrivate", "DateCreated", "get_notebook_info"},
@@ -115,6 +115,8 @@ func TestLocalToolsExplainAllocationWithoutServerInstructions(t *testing.T) {
 	requireGuidance(t, tools["local_dataset_lookup"], "outcome_unknown", "next_read", "get_dataset_info")
 	requireGuidance(t, fields["dataset_sources"].(map[string]any)["description"].(string), "local_dataset_create", "READY", "hashes")
 	requireGuidance(t, tools["local_batch_submit"], "run_id", "local_batch_lookup", "single model load", "get_accelerator_quota", cpuGuidance, acceleratorGuidance)
+	requireGuidance(t, tools["local_batch_submit"], "session management", "kernelSessionId", "excludes queue time")
+	requireGuidance(t, tools["local_batch_lookup"], "cancellation_guidance", "CANCEL_REQUESTED", "Stopping local polling")
 	requireGuidance(t, tools["local_batch_submit"], "model_consent_required", "user", "batch_gpu_session_limit", "flat arguments", "create_notebook_session", "cleanup")
 	requireGuidance(t, tools["local_sessions_list"], "record_id", "local_session_recover", "outcome_unknown")
 	requireGuidance(t, tools["local_session_register"], "session_id", "local_sessions_list", "operation")
