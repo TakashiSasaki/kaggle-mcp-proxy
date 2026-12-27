@@ -1,0 +1,245 @@
+{
+  "scope": "Private multilingual E5 small retrieval runs with synthetic queries. Each used one device. Receipt to script start includes queue and setup. Scores are cosine similarities, three query rows by four passage columns. Top document indices are zero-based. The first pair uses timestamps rounded to the reference log precision.",
+  "model_source": "dangkhoa2016/intfloat-multilingual-e5-small/transformers/default/1",
+  "model_version": "intfloat/multilingual-e5-small@614241f622f53c4eeff9890bdc4f31cfecc418b3",
+  "input_sha256": {
+    "config.json": "69137736cab8b8903a07fe8afaafdda25aac55415a12a55d1bffa9f581abf959",
+    "model.safetensors": "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477",
+    "tokenizer.json": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+  },
+  "texts": [
+    "query: 日本の首都はどこですか？",
+    "query: How do bees make honey?",
+    "query: 太陽の周りを回る赤い惑星は？",
+    "passage: ミツバチは花の蜜を集め、巣の中で蜂蜜に変えます。",
+    "passage: Mars is the red planet orbiting the Sun.",
+    "passage: Tokyo is the capital of Japan.",
+    "passage: The Pacific Ocean is the largest ocean on Earth."
+  ],
+  "expected": [
+    2,
+    0,
+    1
+  ],
+  "embedding_shape": [
+    7,
+    384
+  ],
+  "trials": [
+    {
+      "requested_shape": "NvidiaTeslaT4",
+      "acknowledged_at": "2026-12-20T23:48:17Z",
+      "acknowledgement_precision": "second",
+      "script_started_at": "2026-12-20T23:48:20Z",
+      "script_finished_at": "2026-12-20T23:48:51Z",
+      "seconds_to_script_start": 3.0,
+      "script_seconds": 31.0,
+      "device": "cuda:0",
+      "devices_detected": 2,
+      "device_kind": "Tesla T4",
+      "dtype": "float32",
+      "python": "3.13.16",
+      "versions": {
+        "jax": "0.11.1",
+        "jaxlib": "0.11.1",
+        "numpy": "2.1.3",
+        "tokenizers": "0.23.3",
+        "torch": "2.11.0+cu130",
+        "transformers": "5.20.2"
+      },
+      "scores": [
+        [
+          0.734652042388916,
+          0.6563059687614441,
+          0.8036695718765259,
+          0.71122145652771
+        ],
+        [
+          0.7903124690055847,
+          0.7422192096710205,
+          0.7018225193023682,
+          0.73492830991745
+        ],
+        [
+          0.7420998215675354,
+          0.7702205181121826,
+          0.6792925000190735,
+          0.6916260719299316
+        ]
+      ],
+      "max_abs_delta_from_first_t4": 0.0,
+      "computed_top1": [
+        2,
+        0,
+        1
+      ],
+      "result_sha256": "3e4c1e81b58aabd4392d1bae862fb8ed10d7ed24013008d98ece7a1239408911"
+    },
+    {
+      "requested_shape": "TpuV5E8",
+      "acknowledged_at": "2026-12-20T23:48:24Z",
+      "acknowledgement_precision": "second",
+      "script_started_at": "2026-12-22T06:25:35Z",
+      "script_finished_at": "2026-12-22T06:26:26Z",
+      "seconds_to_script_start": 110231.0,
+      "script_seconds": 51.0,
+      "device": "TPU_0(process=0,(0,0,0,0))",
+      "devices_detected": 8,
+      "device_kind": "TPU v5 lite",
+      "dtype": "float32",
+      "python": "3.12.16",
+      "versions": {
+        "jax": "0.11.0",
+        "jaxlib": "0.11.0",
+        "libtpu": "0.0.17",
+        "numpy": "2.5.5",
+        "tokenizers": "0.23.0rc0",
+        "torch": "2.8.0+cpu",
+        "transformers": "5.12.1"
+      },
+      "scores": [
+        [
+          0.7346521615982056,
+          0.6563060283660889,
+          0.8036695718765259,
+          0.7112212777137756
+        ],
+        [
+          0.7903124094009399,
+          0.7422192692756653,
+          0.7018224000930786,
+          0.7349282503128052
+        ],
+        [
+          0.7420997619628906,
+          0.7702205777168274,
+          0.6792923212051392,
+          0.6916260123252869
+        ]
+      ],
+      "max_abs_delta_from_first_t4": 1.7881393432617188e-07,
+      "computed_top1": [
+        2,
+        0,
+        1
+      ],
+      "result_sha256": "069b20eacecaaa48f60aa13fb5695f3c2f40ae01081ae882206b5a1a331df0d3"
+    },
+    {
+      "requested_shape": "NvidiaTeslaT4",
+      "acknowledged_at": "2026-12-26T04:05:15.563916+00:00",
+      "acknowledgement_precision": "microsecond",
+      "script_started_at": "2026-12-26T04:57:09Z",
+      "script_finished_at": "2026-12-26T04:58:09Z",
+      "seconds_to_script_start": 3113.436,
+      "script_seconds": 60.0,
+      "device": "cuda:0",
+      "devices_detected": 2,
+      "device_kind": "Tesla T4",
+      "dtype": "float32",
+      "python": "3.13.16",
+      "versions": {
+        "jax": "0.11.1",
+        "jaxlib": "0.11.1",
+        "numpy": "2.1.3",
+        "tokenizers": "0.23.3",
+        "torch": "2.11.0+cu130",
+        "transformers": "5.20.2"
+      },
+      "scores": [
+        [
+          0.734652042388916,
+          0.6563059687614441,
+          0.8036695718765259,
+          0.71122145652771
+        ],
+        [
+          0.7903124690055847,
+          0.7422192096710205,
+          0.7018225193023682,
+          0.73492830991745
+        ],
+        [
+          0.7420998215675354,
+          0.7702205181121826,
+          0.6792925000190735,
+          0.6916260719299316
+        ]
+      ],
+      "max_abs_delta_from_first_t4": 0.0,
+      "computed_top1": [
+        2,
+        0,
+        1
+      ],
+      "result_sha256": "c6adc25548d4a30ba88f0e5adee095ada72be1cd3511036f4a342d33b289f6f8",
+      "command_sha256": "56e4b0a51db79b30c391e03cacfbdefc2ec99c5369faebe46e0293932bc0b5b6"
+    }
+  ],
+  "tpu_24h_checkpoint": {
+    "requested_shape": "TpuV5E8",
+    "internet": false,
+    "timeout_seconds": 300,
+    "command_sha256": "5099d2707e7f06a30d19f0da7fcfae5ca9314f93a54705b80f24e76e7fe234de",
+    "acknowledged_at": "2026-12-26T04:05:12.038822851Z",
+    "regular_poll_window_end_exclusive": "2026-12-27T04:08:00Z",
+    "polls": 570,
+    "all_statuses": "QUEUED",
+    "verified_version": 1,
+    "all_metadata_checks_matched": true,
+    "first_poll": "2026-12-26T04:06:36.131276+00:00",
+    "last_poll": "2026-12-27T04:07:45.160869+00:00",
+    "interval_seconds": {
+      "minimum": 151.265,
+      "median": 151.851,
+      "maximum": 158.919
+    },
+    "quota_samples": [
+      {
+        "requested_at": "2026-12-26T10:06:02Z",
+        "status_observed_at": "2026-12-26T10:06:05.865552231Z",
+        "seconds_since_acknowledgement": 21653,
+        "status": "QUEUED",
+        "used": "0s",
+        "reserved": "0s",
+        "allowance": "72000s"
+      },
+      {
+        "requested_at": "2026-12-26T16:09:12Z",
+        "status_observed_at": "2026-12-26T16:09:14.318136532Z",
+        "seconds_since_acknowledgement": 43442,
+        "status": "QUEUED",
+        "used": "0s",
+        "reserved": "0s",
+        "allowance": "72000s"
+      },
+      {
+        "requested_at": "2026-12-26T22:07:17Z",
+        "status_observed_at": "2026-12-26T22:07:20.460832165Z",
+        "seconds_since_acknowledgement": 64928,
+        "status": "QUEUED",
+        "used": "0s",
+        "reserved": "0s",
+        "allowance": "72000s"
+      },
+      {
+        "requested_at": "2026-12-27T00:06:21Z",
+        "status_observed_at": "2026-12-27T00:06:23.793561325Z",
+        "seconds_since_acknowledgement": 72071,
+        "status": "QUEUED",
+        "used": "0s",
+        "reserved": "0s",
+        "allowance": "72000s"
+      },
+      {
+        "requested_at": "2026-12-27T04:08:35Z",
+        "status_observed_at": "2026-12-27T04:08:39.953200358Z",
+        "seconds_since_acknowledgement": 86607,
+        "status": "QUEUED",
+        "used": "0s",
+        "reserved": "0s",
+        "allowance": "72000s"
+      }
+    ]
+  }
+}
